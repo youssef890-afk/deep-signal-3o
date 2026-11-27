@@ -4,11 +4,11 @@ import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { MessagesProvider } from '@/context/MessagesContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import MobileNav from '@/components/MobileNav';
+import CommunityGuidelinesGate from '@/components/CommunityGuidelinesGate';
 import Navbar from '@/components/Navbar';
 import Sidebar from '@/components/Sidebar';
 import PageBackground from '@/components/PageBackground';
 import QuickNavigationMenu from '@/components/QuickNavigationMenu';
-import { useHostHeartbeat, useStaleRoomSweeper } from '@/hooks/useRoomPresence';
 import { useSupabaseConnection } from '@/hooks/useSupabaseConnection';
 import { OnlinePresenceProvider } from '@/hooks/useOnlinePresence';
 import AuthEntryPage from '@/pages/AuthEntryPage';
@@ -20,6 +20,7 @@ import { Loader2, RefreshCw, WifiOff } from 'lucide-react';
 import { DSLogo } from '@/components/icons/BrandIcons';
 import { directionForLanguage, getStoredLanguage, LANGUAGE_CHANGE_EVENT, type Language } from '@/lib/i18n';
 import { appFeatures } from '@/lib/appFeatures';
+import { registerPushNotifications } from '@/lib/notifications';
 
 /*
  * Route-level code splitting.
@@ -59,8 +60,6 @@ function ProtectedLayout({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const location = useLocation();
   const { status: connectionStatus, retry: retryConnection } = useSupabaseConnection();
-  useHostHeartbeat(!!user);
-  useStaleRoomSweeper(!!user);
   const [direction, setDirection] = useState<'rtl' | 'ltr'>(() =>
     localStorage.getItem('ds-language')
       ? directionForLanguage(getStoredLanguage())
@@ -138,7 +137,7 @@ function ProtectedLayout({ children }: { children: ReactNode }) {
 }
 
 function AuthGate() {
-  const { session, loading, profile, profileLoading, profileLoadError, refreshProfile } = useAuth();
+  const { user, session, loading, profile, profileLoading, profileLoadError, refreshProfile, signOut } = useAuth();
   const location = useLocation();
 
   if (location.pathname === '/terms') {
@@ -207,18 +206,19 @@ function AuthGate() {
   if (profileLoadError || !profile) {
     return (
       <main dir="rtl" className="grid min-h-[100dvh] place-items-center bg-[var(--bg)] px-4 text-[var(--text)]">
-        <section className="max-w-md rounded-3xl border border-[var(--text)]/10 bg-[var(--surface-1)] p-6 text-center">
+        <section className="max-w-md rounded-3xl border border-purple-500/20 bg-white/[0.04] p-6 text-center backdrop-blur-md">
           <h1 className="text-xl font-bold">تعذر تحميل ملفك الشخصي</h1>
-          <p className="mt-3 text-sm leading-6 text-[var(--text)]/65">تحقق من اتصالك ثم أعد المحاولة للمتابعة بأمان.</p>
-          <button type="button" onClick={() => void refreshProfile()} className="mt-5 rounded-xl bg-[var(--accent)] px-5 py-3 font-semibold text-[var(--accent-foreground)]">
-            إعادة المحاولة
-          </button>
+          <p className="mt-3 text-sm leading-6 text-[var(--text)]/65">تعذر على التطبيق قراءة ملفك الشخصي. قد تكون المشكلة مؤقتة، أو في صلاحيات القراءة (RLS) أو اتصال التطبيق بمشروع Supabase مختلف؛ ظهور الصف في لوحة التحكم لا يثبت أن التطبيق يستطيع قراءته.</p>
+          <div className="mt-5 flex justify-center gap-2">
+            <button type="button" onClick={() => void refreshProfile()} className="rounded-xl bg-[var(--accent)] px-5 py-3 font-semibold text-[var(--accent-foreground)]">إعادة المحاولة</button>
+            <button type="button" onClick={() => void signOut()} className="rounded-xl border border-white/10 bg-white/[0.04] px-5 py-3 font-semibold">تسجيل الخروج</button>
+          </div>
         </section>
       </main>
     );
   }
 
-  if (!profile.onboarding_completed) {
+  if (profile.onboarding_completed === false) {
     if (location.pathname !== '/onboarding') return <Navigate to="/onboarding" replace />;
     return <Suspense fallback={<RouteFallback />}><AvatarOnboardingPage /></Suspense>;
   }
@@ -226,6 +226,7 @@ function AuthGate() {
   if (location.pathname === '/onboarding') return <Navigate to="/feed" replace />;
 
   return (
+    <CommunityGuidelinesGate key={user?.id ?? 'anonymous'}>
     <MessagesProvider>
       <Routes>
         <Route path="/auth/callback" element={<AuthCallbackPage />} />
@@ -248,13 +249,29 @@ function AuthGate() {
         <Route path="*" element={<Navigate to="/feed" replace />} />
       </Routes>
     </MessagesProvider>
+    </CommunityGuidelinesGate>
   );
+}
+
+function PushNotificationBootstrap() {
+  const { user } = useAuth();
+  const userId = user?.id;
+
+  useEffect(() => {
+    if (!userId) return;
+    void registerPushNotifications(userId).catch((error: unknown) => {
+      console.error('Push notification registration failed:', error);
+    });
+  }, [userId]);
+
+  return null;
 }
 
 export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
+      <PushNotificationBootstrap />
       <BrowserRouter>
         <AuthGate />
       </BrowserRouter>

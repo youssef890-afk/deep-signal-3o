@@ -2,7 +2,11 @@ import {
   JOKAL_LIMITS,
   type JokalChatResponse,
 } from '@/lib/jokal/types';
+import { Capacitor } from '@capacitor/core';
 import { supabase } from '@/lib/supabase';
+
+const PUBLIC_AI_API_ORIGIN = import.meta.env.VITE_PUBLIC_API_ORIGIN?.trim()
+  || 'https://youssef-app.vercel.app';
 
 export interface JokalImagePayload {
   mimeType: string;
@@ -86,7 +90,10 @@ export async function sendJokalMessage({
       return failedResult(conversationId, 'سجّل الدخول لاستخدام المساعد.', 'AUTH_REQUIRED');
     }
 
-    const response = await fetch('/api/chat', {
+    const apiUrl = Capacitor.isNativePlatform()
+      ? new URL('/api/chat', PUBLIC_AI_API_ORIGIN).toString()
+      : '/api/chat';
+    const response = await fetch(apiUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -137,7 +144,7 @@ export async function sendJokalMessage({
 
     return {
       ...EMPTY_RESULT,
-      conversationId: conversationId ?? crypto.randomUUID(),
+      conversationId,
       reply: typeof assistantReply === 'string' ? assistantReply.trim() : '',
       ...(generatedImage ? { image: generatedImage } : {}),
     };

@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
-import SettingsPanel from '@/components/SettingsPanel';
 import SafetyActions from '@/components/SafetyActions';
 import Handle from '@/components/Handle';
 import { supabase } from '@/lib/supabase';
@@ -62,19 +61,29 @@ function createFallbackCover(): Promise<Blob> {
   if (!context) return Promise.reject(new Error('Canvas rendering is unavailable'));
 
   const gradient = context.createLinearGradient(0, 0, canvas.width, canvas.height);
-  gradient.addColorStop(0, '#071b16');
-  gradient.addColorStop(0.55, '#10251e');
-  gradient.addColorStop(1, '#101714');
+  gradient.addColorStop(0, '#09051f');
+  gradient.addColorStop(0.55, '#17113e');
+  gradient.addColorStop(1, '#09090b');
   context.fillStyle = gradient;
   context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = 'rgba(63, 160, 112, 0.18)';
+  context.fillStyle = 'rgba(168, 85, 247, 0.22)';
   context.beginPath();
   context.ellipse(1180, 170, 390, 240, -0.3, 0, Math.PI * 2);
   context.fill();
-  context.fillStyle = 'rgba(189, 154, 77, 0.11)';
-  context.beginPath();
-  context.ellipse(340, 520, 460, 180, -0.2, 0, Math.PI * 2);
-  context.fill();
+  context.fillStyle = 'rgba(59, 130, 246, 0.12)';
+  context.fillRect(0, 420, 1600, 180);
+
+  context.fillStyle = '#251653';
+  for (let x = 40; x < 1600; x += 180) {
+    const height = 110 + ((x * 37) % 260);
+    context.fillRect(x, 600 - height, 110, height);
+  }
+  context.fillStyle = 'rgba(196, 181, 253, 0.16)';
+  for (let x = 55; x < 1600; x += 180) {
+    for (let y = 460; y < 590; y += 35) {
+      context.fillRect(x, y, 8, 14);
+    }
+  }
 
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -115,7 +124,6 @@ export default function ProfilePage() {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [generatingImage, setGeneratingImage] = useState<'cover' | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const t = (key: TranslationKey) => translate(getStoredLanguage(), key);
 
   // ============================================
@@ -143,7 +151,7 @@ export default function ProfilePage() {
       // Accept both /profile/<uuid> and /profile/<username> links.
       const profileQuery = supabase
         .from('profiles')
-        .select('id, username, full_name, avatar_url, bio, display_id, created_at');
+        .select('id, username, full_name, avatar_url, bio, display_id, created_at, cover_url');
       const { data: prof, error: profErr } = isUuid(routeIdentifier)
         ? await profileQuery.eq('id', routeIdentifier).maybeSingle()
         : await profileQuery.eq('username', routeIdentifier).maybeSingle();
@@ -415,7 +423,7 @@ export default function ProfilePage() {
     setGeneratingImage('cover');
 
     try {
-      const prompt = 'Create an elegant abstract 16:9 social profile cover with a calm dark background and subtle emerald, rose, and gold details. No text or logos.';
+      const prompt = 'Create a premium 16:9 cyberpunk night city profile cover, deep black and indigo, purple neon skyline, subtle blue reflections, no text or logos.';
       let imageBlob: Blob;
       try {
         const base64 = await generateAiImage(prompt);
@@ -638,7 +646,7 @@ export default function ProfilePage() {
 
         {isOwnProfile ? (
           <button
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => navigate('/settings')}
             className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white hover:bg-white/10 transition-colors"
           >
             <Settings className="w-4 h-4" />
@@ -669,14 +677,20 @@ export default function ProfilePage() {
       ====================================== */}
 
       <div
-        className="rounded-[var(--radius-card)] border border-white/10 bg-[var(--surface)] p-3 shadow-xl sm:p-5"
+        className="rounded-[var(--radius-card)] border border-purple-500/20 bg-white/[0.04] p-3 shadow-[0_18px_48px_rgba(0,0,0,.32)] backdrop-blur-md sm:p-5"
       >
 
         <div
-          className="relative mb-5 flex h-36 items-end overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-violet-950 via-neutral-900 to-neutral-950 bg-cover bg-center p-2.5 sm:h-48 sm:p-3 lg:h-56"
+          className="relative mb-5 flex h-36 items-end overflow-hidden rounded-2xl border border-purple-500/25 bg-[linear-gradient(135deg,#09051f_0%,#1e164e_55%,#09090b_100%)] bg-cover bg-center p-2.5 shadow-[inset_0_-70px_90px_rgba(76,29,149,.22)] sm:h-48 sm:p-3 lg:h-56"
           style={profile.cover_url ? { backgroundImage: `linear-gradient(0deg, rgba(0,0,0,.7), transparent), url(${profile.cover_url})` } : undefined}
         >
-          <span className="text-[10px] font-medium text-white/65">غلاف الملف الشخصي</span>
+          {!profile.cover_url && (
+            <>
+              <span aria-hidden="true" className="absolute inset-0 bg-[radial-gradient(circle_at_75%_20%,rgba(168,85,247,.28),transparent_28%),linear-gradient(145deg,transparent_35%,rgba(59,130,246,.12)_36%,transparent_37%)]" />
+              <span aria-hidden="true" className="absolute bottom-0 left-0 right-0 h-16 bg-[linear-gradient(90deg,transparent,rgba(139,92,246,.18),transparent)] blur-sm" />
+            </>
+          )}
+          <span className="relative text-[10px] font-medium text-white/65">غلاف الملف الشخصي</span>
           {isOwnProfile && (
             <div className="mr-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
               <button
@@ -707,35 +721,33 @@ export default function ProfilePage() {
 
             <div
               className="
-                h-[68px]
-                w-[68px]
+                h-[76px]
+                w-[76px]
                 rounded-full
-                bg-[var(--accent)]/20
-                border-2
-                border-[var(--accent)]/50
+                bg-[linear-gradient(135deg,#a855f7,#6366f1)]
+                p-[3px]
                 flex
                 items-center
                 justify-center
                 font-bold
                 text-2xl
                 overflow-hidden
+                shadow-[0_0_34px_rgba(139,92,246,.38)]
               "
             >
-              {profile.avatar_url ? (
-                <img
-                  src={profile.avatar_url}
-                  alt="Avatar"
-                  className="
-                    w-full
-                    h-full
-                    object-cover
-                  "
-                />
-              ) : (
-                profile.username
-                  .charAt(0)
-                  .toUpperCase()
-              )}
+              <span className="h-full w-full overflow-hidden rounded-full border-2 border-[#09090b] bg-[#15121f]">
+                {profile.avatar_url ? (
+                  <img
+                    src={profile.avatar_url}
+                    alt="Avatar"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span className="grid h-full w-full place-items-center text-white">
+                    {profile.username.charAt(0).toUpperCase()}
+                  </span>
+                )}
+              </span>
             </div>
 
             {/* تغيير الصورة */}
@@ -878,7 +890,7 @@ export default function ProfilePage() {
             mt-5
             pt-4
             border-t
-            border-white/10
+            border-purple-500/15
             text-center
           "
         >
@@ -1382,11 +1394,6 @@ export default function ProfilePage() {
         )}
 
       </div>
-
-      <SettingsPanel
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-      />
 
     </div>
   );

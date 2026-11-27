@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 
 export type ThemeName = 'obsidian' | 'crimson' | 'golden' | 'royal';
-export type ThemeMode = 'light' | 'dark' | 'auto';
+export type ThemeMode = 'light' | 'dark' | 'sepia';
 export type ThemeSelection = ThemeName | ThemeMode;
 
 interface ThemeContextValue {
@@ -25,7 +25,7 @@ const ThemeContext = createContext<ThemeContextValue>({
 });
 
 const themeNames: ThemeName[] = ['obsidian', 'crimson', 'golden', 'royal'];
-const themeModes: ThemeMode[] = ['light', 'dark', 'auto'];
+const themeModes: ThemeMode[] = ['dark', 'light', 'sepia'];
 
 function isThemeName(value: string | null): value is ThemeName {
   return value !== null && themeNames.includes(value as ThemeName);
@@ -77,7 +77,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     const root = document.documentElement;
     root.setAttribute('data-theme', palette);
     root.setAttribute('data-color-mode', mode);
-    root.style.colorScheme = mode === 'auto' ? 'light dark' : mode;
+    root.style.colorScheme = mode === 'dark' ? 'dark' : 'light';
     root.style.setProperty('--accent', accentColor);
     root.style.setProperty('--accent-foreground', accentForeground(accentColor));
     root.style.setProperty('--accent-secondary', '#A855F7');

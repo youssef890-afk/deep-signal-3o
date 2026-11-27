@@ -6,7 +6,7 @@ export interface Profile {
   bio: string | null;
   created_at: string;
   cover_url?: string | null;
-  display_id?: number | null;
+  display_id?: number | string | null;
 }
 
 export interface Post {

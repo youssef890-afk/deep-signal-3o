@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
   Accessibility, ArrowLeft, Bell, Check, ChevronLeft, Download, Eye,
-  Globe, Info, Lock, LogOut, Monitor, Palette, Shield, Trash2,
+  Globe, Info, Lock, LogOut, Monitor, Palette, Shield, Sparkles, Trash2,
   User, UserRound, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -83,9 +83,9 @@ function loadLocalSettings(): LocalSettings {
   return defaults;
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
+export function Toggle({ checked, onChange, label, disabled = false }: { checked: boolean; onChange: (checked: boolean) => void; label: string; disabled?: boolean }) {
   return (
-    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-200 ${checked ? 'bg-[var(--accent)]' : 'bg-white/15'}`}>
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)} className={`relative h-7 w-12 shrink-0 rounded-full transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-40 ${checked ? 'bg-[var(--accent)]' : 'bg-white/15'}`}>
       <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all duration-200 ${checked ? 'left-1' : 'left-6'}`} />
     </button>
   );
@@ -112,9 +112,9 @@ export function SettingsSection({ title, children }: { title: string; children: 
   );
 }
 
-export function RadioCard({ label, selected, onClick, description }: { label: string; selected: boolean; onClick: () => void; description?: string }) {
+export function RadioCard({ label, selected, onClick, description, disabled = false }: { label: string; selected: boolean; onClick: () => void; description?: string; disabled?: boolean }) {
   return (
-    <button type="button" role="radio" aria-checked={selected} onClick={onClick} className={`min-h-[60px] rounded-lg border p-3 text-right transition hover:bg-white/5 ${selected ? 'border-[var(--accent)] bg-white/[0.06] ring-1 ring-[var(--accent)]/40' : 'border-white/10 bg-white/[0.02]'}`}>
+    <button type="button" role="radio" aria-checked={selected} disabled={disabled} onClick={onClick} className={`min-h-[60px] rounded-lg border p-3 text-right transition hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-45 ${selected ? 'border-[var(--accent)] bg-white/[0.06] ring-1 ring-[var(--accent)]/40' : 'border-white/10 bg-white/[0.02]'}`}>
       <span className="flex items-center justify-between gap-2 text-sm font-medium text-white">
         {label}<span className={`grid h-4 w-4 place-items-center rounded-full border ${selected ? 'border-[var(--accent)]' : 'border-white/35'}`}>{selected && <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />}</span>
       </span>
@@ -160,7 +160,6 @@ export default function SettingsPage() {
   const [wordInput, setWordInput] = useState('');
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleteText, setDeleteText] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -337,6 +336,12 @@ export default function SettingsPage() {
     }
   };
 
+  const signOutThisDevice = async () => {
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
+    if (error) notify(t('saveError'), true);
+    else navigate('/login', { replace: true });
+  };
+
   const signOutAll = async () => {
     const { error } = await supabase.auth.signOut({ scope: 'global' });
     if (error) notify(t('saveError'), true);
@@ -384,9 +389,9 @@ export default function SettingsPage() {
     notify(t('languageSaved'));
   };
 
-  const renderToggleRow = (key: keyof LocalSettings, label: TranslationKey, description?: TranslationKey) => (
+  const renderToggleRow = (key: keyof LocalSettings, label: TranslationKey, description?: TranslationKey, disabled = false) => (
     <SettingsRow label={t(label)} description={description ? t(description) : undefined}>
-      <Toggle checked={Boolean(settings[key])} onChange={(checked) => setPreference(key, checked as LocalSettings[typeof key])} label={t(label)} />
+      <Toggle checked={Boolean(settings[key])} disabled={disabled} onChange={(checked) => setPreference(key, checked as LocalSettings[typeof key])} label={t(label)} />
     </SettingsRow>
   );
 
@@ -394,6 +399,11 @@ export default function SettingsPage() {
     if (activeTab === 'account') return (
       <div className="space-y-4">
         <SettingsSection title={t('accountDetails')}>
+          <SettingsRow label={t('aiPageTitle')} description={t('ideaPlanner')}>
+            <button type="button" onClick={() => navigate('/jokal')} aria-label={t('aiPageTitle')} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-ring)] px-3 py-2 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]">
+              <Sparkles className="h-4 w-4" />{t('manage')}
+            </button>
+          </SettingsRow>
           <form onSubmit={(event) => void handleSaveProfile(event)} className="space-y-4">
             <div className="flex items-center gap-4 border-b border-white/[0.07] pb-4">
               <div className="h-16 w-16 overflow-hidden rounded-full border border-white/15 bg-white/10">
@@ -430,15 +440,15 @@ export default function SettingsPage() {
       <div className="space-y-4">
         <p className="rounded-lg border border-amber-300/15 bg-amber-300/[0.05] p-3 text-xs leading-5 text-amber-100/75">{t('localNotice')}</p>
         <SettingsSection title={t('privacy')}>
-          {renderToggleRow('privateAccount', 'privateAccount', 'privateAccountDesc')}
+          {renderToggleRow('privateAccount', 'privateAccount', 'privateAccountDesc', true)}
           <div className="border-b border-white/[0.07] py-4">
             <p className="mb-3 text-sm font-medium">{t('whoCanMessage')}</p>
             <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={t('whoCanMessage')}>
-              {(['everyone', 'followers', 'nobody'] as const).map((value) => <RadioCard key={value} label={t(value)} selected={settings.messageAccess === value} onClick={() => setPreference('messageAccess', value)} />)}
+              {(['everyone', 'followers', 'nobody'] as const).map((value) => <RadioCard key={value} label={t(value)} selected={settings.messageAccess === value} disabled onClick={() => setPreference('messageAccess', value)} />)}
             </div>
           </div>
-          {renderToggleRow('showEmail', 'showEmail', 'showEmailDesc')}
-          {renderToggleRow('showLastSeen', 'showLastSeen', 'showLastSeenDesc')}
+          {renderToggleRow('showEmail', 'showEmail', 'showEmailDesc', true)}
+          {renderToggleRow('showLastSeen', 'showLastSeen', 'showLastSeenDesc', true)}
           <SettingsRow label={t('archivedPosts')}><button type="button" onClick={() => notify(t('unavailable'))} className="inline-flex items-center gap-1 rounded-lg px-3 py-2 text-xs text-white/75 transition hover:bg-white/5">{t('manage')}<ChevronLeft className="h-4 w-4" /></button></SettingsRow>
         </SettingsSection>
       </div>
@@ -448,7 +458,7 @@ export default function SettingsPage() {
       <div className="space-y-4">
         <SettingsSection title={t('security')}>
           <SettingsRow label={t('changePassword')}><button type="button" onClick={() => setPasswordOpen(true)} className="rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold transition hover:bg-white/5">{t('manage')}</button></SettingsRow>
-          {renderToggleRow('twoFactor', 'twoFactor', 'twoFactorDesc')}
+          {renderToggleRow('twoFactor', 'twoFactor', 'twoFactorDesc', true)}
           <div className="border-b border-white/[0.07] py-4">
             <h3 className="mb-3 text-sm font-semibold">{t('activeDevices')}</h3>
             <div className="flex items-center gap-3 rounded-lg bg-white/[0.04] p-3">
@@ -457,7 +467,8 @@ export default function SettingsPage() {
               <span className="mr-auto shrink-0 rounded-full bg-emerald-400/10 px-2 py-1 text-[10px] text-emerald-300">{t('currentSession')}</span>
             </div>
           </div>
-          <SettingsRow label={t('signOutAll')}><button type="button" onClick={() => void signOutAll()} className="rounded-lg border border-accent-ring px-3 py-2 text-xs font-semibold text-accent transition hover:bg-accent-soft"><LogOut className="h-4 w-4" /></button></SettingsRow>
+          <SettingsRow label={t('signOutDevice')}><button type="button" onClick={() => void signOutThisDevice()} aria-label={t('signOutDevice')} className="rounded-lg border border-accent-ring px-3 py-2 text-xs font-semibold text-accent transition hover:bg-accent-soft"><LogOut className="h-4 w-4" /></button></SettingsRow>
+          <SettingsRow label={t('signOutAll')}><button type="button" onClick={() => void signOutAll()} aria-label={t('signOutAll')} className="rounded-lg border border-accent-ring px-3 py-2 text-xs font-semibold text-accent transition hover:bg-accent-soft"><LogOut className="h-4 w-4" /></button></SettingsRow>
         </SettingsSection>
       </div>
     );
@@ -495,7 +506,7 @@ export default function SettingsPage() {
       <div className="space-y-4">
         <SettingsSection title={t('theme')}>
           <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={t('theme')}>
-            {(['light', 'dark', 'auto'] as const).map((value: ThemeMode) => <RadioCard key={value} label={t(value)} selected={mode === value} onClick={() => setMode(value)} />)}
+            {(['dark', 'light', 'sepia'] as const).map((value: ThemeMode) => <RadioCard key={value} label={t(value)} selected={mode === value} onClick={() => setMode(value)} />)}
           </div>
           <div className="mt-5 border-t border-white/[0.07] pt-4">
             <p className="mb-3 text-sm font-medium">{t('accent')}</p>
@@ -579,7 +590,11 @@ export default function SettingsPage() {
       <SettingsSection title={t('about')}>
         <SettingsRow label={t('version')}><span className="text-xs text-white/55">1.0.0</span></SettingsRow>
         {(['terms', 'privacyPolicy', 'contact', 'rateApp'] as const).map((key) => (
-          <SettingsRow key={key} label={t(key)}><button type="button" onClick={() => notify(t('unavailable'))} aria-label={t(key)} className="rounded-lg p-2 text-white/50 transition hover:bg-white/5"><ChevronLeft className="h-4 w-4" /></button></SettingsRow>
+          <SettingsRow key={key} label={t(key)}><button type="button" onClick={() => {
+            if (key === 'terms') navigate('/terms');
+            else if (key === 'privacyPolicy') navigate('/privacy');
+            else notify(t('unavailable'));
+          }} aria-label={t(key)} className="rounded-lg p-2 text-white/50 transition hover:bg-white/5"><ChevronLeft className="h-4 w-4" /></button></SettingsRow>
         ))}
       </SettingsSection>
     );
@@ -610,7 +625,19 @@ export default function SettingsPage() {
           ))}
         </nav>
 
-        <div className="min-w-0 space-y-4">{renderContent()}</div>
+        <div className="min-w-0 space-y-4">
+          {renderContent()}
+          {user && (
+            <button
+              type="button"
+              onClick={() => void signOutThisDevice()}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--error)]/25 bg-[var(--error)]/[0.06] px-4 py-3 text-sm font-semibold text-[var(--error)] transition hover:bg-[var(--error)]/[0.12]"
+            >
+              <LogOut className="h-4 w-4" />
+              {t('signOut')}
+            </button>
+          )}
+        </div>
       </div>
 
       {passwordOpen && (
@@ -632,8 +659,8 @@ export default function SettingsPage() {
           <section role="dialog" aria-modal="true" aria-labelledby="delete-title" className="w-full max-w-md rounded-xl border border-[var(--error)]/20 bg-[var(--surface)] p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between"><h2 id="delete-title" className="text-lg font-semibold text-[var(--error)]">{t('deleteModalTitle')}</h2><button type="button" onClick={() => setDeleteOpen(false)} aria-label={t('cancel')} className="rounded-lg p-2 text-white/55 hover:bg-white/5"><X className="h-5 w-5" /></button></div>
             <p className="mb-4 text-sm leading-6 text-white/65">{t('deleteWarning')}</p>
-            <label className="mb-4 block text-sm text-white/75">{t('typeDelete')}<Input value={deleteText} onChange={(event) => setDeleteText(event.target.value)} className="mt-2" /></label>
-            <div className="flex justify-end gap-2"><button type="button" onClick={() => setDeleteOpen(false)} className="rounded-lg px-4 py-2 text-sm text-white/60 hover:bg-white/5">{t('cancel')}</button><button type="button" disabled={deleteText !== 'DELETE'} onClick={() => { setDeleteOpen(false); setDeleteText(''); notify(t('deleteUnavailable'), true); }} className="rounded-lg bg-[var(--error)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">{t('deleteConfirm')}</button></div>
+            <p role="status" className="mb-4 rounded-lg border border-white/10 bg-white/[0.03] p-3 text-sm leading-6 text-white/60">{t('deleteUnavailable')}</p>
+            <div className="flex justify-end gap-2"><button type="button" onClick={() => setDeleteOpen(false)} className="rounded-lg px-4 py-2 text-sm text-white/60 hover:bg-white/5">{t('cancel')}</button><button type="button" disabled aria-disabled="true" className="rounded-lg bg-[var(--error)] px-4 py-2 text-sm font-semibold text-white/50 disabled:cursor-not-allowed disabled:opacity-40">{t('unavailable')}</button></div>
           </section>
         </div>, document.body)
       )}

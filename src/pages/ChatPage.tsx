@@ -13,6 +13,54 @@ import type { Profile, Message } from '@/types';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
 import { getStoredDirection, getStoredLanguage, translate, type TranslationKey } from '@/lib/i18n';
 import { readBooleanPreference } from '@/lib/localPreferences';
+import { mergeMessages } from '@/lib/messageOrdering';
+
+const MESSAGE_PAGE_SIZE = 50;
+const CONVERSATION_PAGE_SIZE = 50;
+const MAX_VOICE_NOTE_DURATION_MS = 120_000;
+
+interface ConversationRpcRow {
+  partner_id: string;
+  partner_username: string;
+  partner_full_name: string | null;
+  partner_avatar_url: string | null;
+  partner_created_at: string;
+  last_message_id: string;
+  last_message_sender_id: string;
+  last_message_receiver_id: string;
+  last_message_content: string;
+  last_message_created_at: string;
+  last_message_read_at: string | null;
+  last_message_type: 'text' | 'audio';
+  last_message_audio_url: string | null;
+  last_message_audio_duration_ms: number | null;
+  unread_count: number | string;
+}
+
+function conversationFromRow(row: ConversationRpcRow) {
+  return {
+    otherUser: {
+      id: row.partner_id,
+      username: row.partner_username,
+      full_name: row.partner_full_name,
+      avatar_url: row.partner_avatar_url,
+      bio: null,
+      created_at: row.partner_created_at,
+    } satisfies Profile,
+    lastMessage: {
+      id: row.last_message_id,
+      sender_id: row.last_message_sender_id,
+      receiver_id: row.last_message_receiver_id,
+      content: row.last_message_content,
+      created_at: row.last_message_created_at,
+      read_at: row.last_message_read_at,
+      message_type: row.last_message_type,
+      audio_url: row.last_message_audio_url,
+      audio_duration_ms: row.last_message_audio_duration_ms,
+    } satisfies Message,
+    unreadCount: Number(row.unread_count) || 0,
+  };
+}
 
 function voiceErrorKey(error: unknown): TranslationKey {
   const errorName = typeof error === 'object' && error !== null && 'name' in error
@@ -32,12 +80,17 @@ export default function ChatPage() {
   const { userId: activeUserId } = useParams();
   const navigate = useNavigate();
   const [conversations, setConversations] = useState<{ otherUser: Profile; lastMessage: Message | null; unreadCount: number }[]>([]);
+  const [hasMoreConversations, setHasMoreConversations] = useState(false);
+  const [olderConversationsLoading, setOlderConversationsLoading] = useState(false);
   const [activeUser, setActiveUser] = useState<Profile | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [newMessage, setNewMessage] = useState('');
   const [messageError, setMessageError] = useState('');
   const [conversationError, setConversationError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [messageLoading, setMessageLoading] = useState(false);
+  const [olderMessagesLoading, setOlderMessagesLoading] = useState(false);
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
   const [sending, setSending] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -45,6 +98,12 @@ export default function ChatPage() {
   const [voiceError, setVoiceError] = useState<TranslationKey | null>(null);
   const [conversationSearch, setConversationSearch] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messageRequestRef = useRef(0);
+  const conversationRequestRef = useRef(0);
+  const activeThreadKey = user && activeUserId ? `${user.id}:${activeUserId}` : '';
+  const activeThreadRef = useRef(activeThreadKey);
+  activeThreadRef.current = activeThreadKey;
+  const lastVisibleMessageIdRef = useRef<string | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const microphoneRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -57,81 +116,81 @@ export default function ChatPage() {
     `${otherUser.username} ${otherUser.full_name ?? ''}`.toLocaleLowerCase().includes(conversationSearch.trim().toLocaleLowerCase())
   );
 
-  // Load conversations list
-  useEffect(() => {
+  const loadConversationPage = useCallback(async (
+    cursor?: { createdAt: string; id: string },
+    append = false,
+  ) => {
     if (!user) return;
-    let cancelled = false;
+    const requestId = ++conversationRequestRef.current;
+    if (append) setOlderConversationsLoading(true);
+    else if (!cursor) setLoading(true);
+    setConversationError('');
 
-    const loadConversations = async () => {
-      setConversationError('');
-      // Get all messages involving this user
-      const { data: msgs, error: messagesError } = await supabase
-        .from('messages')
-        .select('*')
-        .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
-        .order('created_at', { ascending: false });
+    try {
+      const { data, error } = await supabase.rpc('list_my_conversations', {
+        p_limit: CONVERSATION_PAGE_SIZE,
+        ...(cursor && {
+          p_before_created_at: cursor.createdAt,
+          p_before_id: cursor.id,
+        }),
+      });
+      if (requestId !== conversationRequestRef.current) return;
+      if (error || !data) throw error ?? new Error('Conversation list could not be loaded');
 
-      if (cancelled) return;
-      if (messagesError || !msgs) {
-        console.error('Conversation list could not be loaded:', messagesError);
-        setConversations([]);
-        setConversationError(t('conversationLoadError'));
-        setLoading(false);
-        return;
+      const rows = data as ConversationRpcRow[];
+      const nextPage = rows.map(conversationFromRow);
+      setConversations((previous) => {
+        const merged = new Map(previous.map((conversation) => [conversation.otherUser.id, conversation]));
+        for (const conversation of nextPage) merged.set(conversation.otherUser.id, conversation);
+        return [...merged.values()].sort((first, second) =>
+          Date.parse(second.lastMessage?.created_at ?? '') - Date.parse(first.lastMessage?.created_at ?? '')
+        );
+      });
+      setHasMoreConversations(rows.length === CONVERSATION_PAGE_SIZE);
+    } catch (error) {
+      if (requestId !== conversationRequestRef.current) return;
+      console.error('Conversation list could not be loaded:', error);
+      setConversationError(translate(getStoredLanguage(), 'conversationLoadError'));
+    } finally {
+      if (requestId === conversationRequestRef.current) {
+        if (append) setOlderConversationsLoading(false);
+        if (!cursor) setLoading(false);
       }
-
-      // Build a map of other user ID -> last message + unread count
-      const convMap = new Map<string, { lastMessage: Message; unreadCount: number }>();
-      for (const msg of msgs as Message[]) {
-        const otherId = msg.sender_id === user.id ? msg.receiver_id : msg.sender_id;
-        const existing = convMap.get(otherId);
-        if (!existing) {
-          convMap.set(otherId, {
-            lastMessage: msg,
-            unreadCount: msg.receiver_id === user.id && !msg.read_at ? 1 : 0,
-          });
-        } else {
-          if (msg.receiver_id === user.id && !msg.read_at) {
-            existing.unreadCount++;
-          }
-        }
-      }
-
-      // Load profiles for all conversation partners
-      const userIds = Array.from(convMap.keys());
-      if (userIds.length === 0) {
-        setConversations([]);
-        setLoading(false);
-        return;
-      }
-
-      const { data: profiles, error: profilesError } = await supabase
-        .from('profiles')
-        .select('*')
-        .in('id', userIds);
-
-      if (cancelled) return;
-      if (profilesError || !profiles) {
-        console.error('Conversation profiles could not be loaded:', profilesError);
-        setConversations([]);
-        setConversationError(t('conversationLoadError'));
-        setLoading(false);
-        return;
-      }
-
-      const convList = userIds.map((uid) => ({
-        otherUser: (profiles as Profile[]).find((p) => p.id === uid)!,
-        lastMessage: convMap.get(uid)!.lastMessage,
-        unreadCount: convMap.get(uid)!.unreadCount,
-      })).filter((c) => c.otherUser);
-
-      setConversations(convList);
-      setLoading(false);
-    };
-
-    loadConversations();
-    return () => { cancelled = true; };
+    }
   }, [user]);
+
+  const refreshConversationHead = useCallback(async () => {
+    if (!user) return;
+    const { data, error } = await supabase.rpc('list_my_conversations', {
+      p_limit: CONVERSATION_PAGE_SIZE,
+    });
+    if (error || !data) {
+      console.error('Conversation list refresh failed:', error);
+      return;
+    }
+    const head = (data as ConversationRpcRow[]).map(conversationFromRow);
+    setConversations((previous) => {
+      const merged = new Map(previous.map((conversation) => [conversation.otherUser.id, conversation]));
+      for (const conversation of head) merged.set(conversation.otherUser.id, conversation);
+      return [...merged.values()].sort((first, second) =>
+        Date.parse(second.lastMessage?.created_at ?? '') - Date.parse(first.lastMessage?.created_at ?? '')
+      );
+    });
+    setHasMoreConversations((data as ConversationRpcRow[]).length === CONVERSATION_PAGE_SIZE);
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) {
+      setConversations([]);
+      setHasMoreConversations(false);
+      setLoading(false);
+      return;
+    }
+    setConversations([]);
+    setHasMoreConversations(false);
+    void loadConversationPage();
+    return () => { conversationRequestRef.current += 1; };
+  }, [loadConversationPage, user]);
 
   // Load active user profile when param changes
   useEffect(() => {
@@ -141,7 +200,7 @@ export default function ChatPage() {
     }
     supabase
       .from('profiles')
-      .select('*')
+      .select('id, username, full_name, avatar_url, bio, created_at, cover_url, display_id')
       .eq('id', activeUserId)
       .maybeSingle()
       .then(({ data }) => setActiveUser(data as Profile | null));
@@ -150,11 +209,17 @@ export default function ChatPage() {
   // Load messages for active conversation
   const loadMessages = useCallback(async () => {
     if (!user || !activeUserId) return;
+    const requestId = ++messageRequestRef.current;
+    const threadKey = `${user.id}:${activeUserId}`;
     const { data, error } = await supabase
       .from('messages')
       .select('*')
       .or(`and(sender_id.eq.${user.id},receiver_id.eq.${activeUserId}),and(sender_id.eq.${activeUserId},receiver_id.eq.${user.id})`)
-      .order('created_at', { ascending: true });
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(MESSAGE_PAGE_SIZE);
+
+    if (requestId !== messageRequestRef.current || activeThreadRef.current !== threadKey) return;
 
     if (error || !data) {
       console.error('Conversation messages could not be loaded:', error);
@@ -163,12 +228,14 @@ export default function ChatPage() {
     }
 
     setMessageError('');
-    setMessages(data as Message[]);
+    const newestPage = mergeMessages([...(data as Message[])].reverse());
+    setMessages((previous) => mergeMessages(previous, newestPage));
+    setHasOlderMessages(data.length === MESSAGE_PAGE_SIZE);
 
-    const unread = (data as Message[]).filter(
+    const unread = newestPage.filter(
       (message) => message.receiver_id === user.id && !message.read_at
     );
-    if (unread.length && readBooleanPreference('readReceipts')) {
+    if (unread.length && document.visibilityState === 'visible' && readBooleanPreference('readReceipts')) {
       const { error: readError } = await supabase
         .from('messages')
         .update({ read_at: new Date().toISOString() })
@@ -177,15 +244,58 @@ export default function ChatPage() {
       if (readError) {
         console.error('Received messages could not be marked as read:', readError);
       } else {
+        const readAt = new Date().toISOString();
+        setMessages((previous) => previous.map((message) =>
+          unread.some((item) => item.id === message.id) ? { ...message, read_at: readAt } : message
+        ));
         await refreshUnread();
       }
     }
   }, [user, activeUserId, refreshUnread]);
 
   useEffect(() => {
-    const _tc = setTimeout(() => { setLoading(false); }, 3000);
-    loadMessages().finally(() => clearTimeout(_tc));
-  }, [loadMessages]);
+    if (!user || !activeUserId) {
+      setMessages([]);
+      setHasOlderMessages(false);
+      setMessageLoading(false);
+      return;
+    }
+    setMessages([]);
+    setHasOlderMessages(false);
+    setMessageError('');
+    setMessageLoading(true);
+    void loadMessages().finally(() => {
+      if (activeThreadRef.current === `${user.id}:${activeUserId}`) setMessageLoading(false);
+    });
+    return () => { messageRequestRef.current += 1; };
+  }, [loadMessages, user, activeUserId]);
+
+  const loadOlderMessages = async () => {
+    if (!user || !activeUserId || olderMessagesLoading || !hasOlderMessages || messages.length === 0) return;
+    const oldest = messages[0];
+    const threadKey = `${user.id}:${activeUserId}`;
+    setOlderMessagesLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('messages')
+        .select('*')
+        .or(`and(sender_id.eq.${user.id},receiver_id.eq.${activeUserId}),and(sender_id.eq.${activeUserId},receiver_id.eq.${user.id})`)
+        .or(`created_at.lt.${oldest.created_at},and(created_at.eq.${oldest.created_at},id.lt.${oldest.id})`)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(MESSAGE_PAGE_SIZE);
+      if (activeThreadRef.current !== threadKey) return;
+      if (error || !data) throw error ?? new Error('Message history could not be loaded');
+      const olderPage = mergeMessages([...(data as Message[])].reverse());
+      setMessages((previous) => mergeMessages(olderPage, previous));
+      setHasOlderMessages(data.length === MESSAGE_PAGE_SIZE);
+    } catch (error) {
+      console.error('Older conversation messages could not be loaded:', error);
+      setMessageError(t('messageLoadError'));
+    } finally {
+      if (activeThreadRef.current === threadKey) setOlderMessagesLoading(false);
+    }
+  };
 
   // Realtime subscription
   useEffect(() => {
@@ -207,14 +317,12 @@ export default function ChatPage() {
             (newMsg.sender_id === activeUserId && newMsg.receiver_id === user.id);
           if (!isRelevant) return;
 
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === newMsg.id)) return prev;
-            return [...prev, newMsg];
-          });
+          setMessages((prev) => mergeMessages(prev, [newMsg]));
 
-          if (newMsg.receiver_id === user.id && readBooleanPreference('readReceipts')) {
+          if (newMsg.receiver_id === user.id && document.visibilityState === 'visible' && readBooleanPreference('readReceipts')) {
             void supabase.from('messages').update({ read_at: new Date().toISOString() }).eq('id', newMsg.id).then(({ error }) => {
               if (error) console.error('Received message could not be marked as read:', error);
+              else void refreshUnread();
             });
           }
         }
@@ -224,17 +332,43 @@ export default function ChatPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user, activeUserId]);
+  }, [user, activeUserId, refreshUnread]);
+
+  useEffect(() => {
+    if (!user) return;
+    const channel = supabase
+      .channel(`chat-${user.id}-${user.id}-${Date.now()}`, { config: { private: true } })
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `receiver_id=eq.${user.id}`,
+        },
+        () => { void refreshConversationHead(); }
+      )
+      .subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [user, refreshConversationHead]);
 
   // Auto-scroll
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const lastMessage = messages[messages.length - 1];
+    if (lastMessage && lastMessage.id !== lastVisibleMessageIdRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+    lastVisibleMessageIdRef.current = lastMessage?.id ?? null;
   }, [messages]);
 
   useEffect(() => {
     if (!isRecording) return;
     const timer = window.setInterval(() => {
-      setRecordingSeconds(Math.floor((Date.now() - recordingStartedAtRef.current) / 1000));
+      const elapsed = Date.now() - recordingStartedAtRef.current;
+      setRecordingSeconds(Math.floor(elapsed / 1000));
+      if (elapsed >= MAX_VOICE_NOTE_DURATION_MS && recorderRef.current?.state === 'recording') {
+        recorderRef.current.stop();
+      }
     }, 250);
     return () => window.clearInterval(timer);
   }, [isRecording]);
@@ -250,7 +384,10 @@ export default function ChatPage() {
 
   const sendVoiceNote = async (blob: Blob, durationMs: number) => {
     if (!user || !activeUserId || !blob.size) return;
-    const extension = blob.type.includes('mp4') ? 'm4a' : 'webm';
+    if (durationMs < 1_000 || durationMs > MAX_VOICE_NOTE_DURATION_MS || blob.size > 5 * 1024 * 1024) {
+      throw new Error('Voice note is outside the supported duration or size limits.');
+    }
+    const extension = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
     const path = `${user.id}/${activeUserId}/${crypto.randomUUID()}.${extension}`;
     const { error: uploadError } = await supabase.storage.from('voice-notes').upload(path, blob, {
       contentType: blob.type.split(';')[0] || 'audio/webm',
@@ -271,7 +408,8 @@ export default function ChatPage() {
       await supabase.storage.from('voice-notes').remove([path]);
       throw error;
     }
-    setMessages((previous) => [...previous, data as Message]);
+    setMessages((previous) => mergeMessages(previous, [data as Message]));
+    void refreshConversationHead();
     void refreshUnread();
   };
 
@@ -367,7 +505,8 @@ export default function ChatPage() {
         .select()
         .single();
       if (error || !data) throw error ?? new Error('Message was not saved');
-      setMessages((prev) => [...prev, data as Message]);
+      setMessages((prev) => mergeMessages(prev, [data as Message]));
+      void refreshConversationHead();
     } catch {
       setNewMessage(content);
       setMessageError('تعذر إرسال الرسالة. تحقق من الاتصال وحاول مرة أخرى.');
@@ -443,6 +582,23 @@ export default function ChatPage() {
                 );
               })
             )}
+            {hasMoreConversations && (
+              <button
+                type="button"
+                disabled={olderConversationsLoading}
+                onClick={() => {
+                  const lastConversation = conversations[conversations.length - 1];
+                  const lastMessage = lastConversation?.lastMessage;
+                  if (lastMessage) {
+                    void loadConversationPage({ createdAt: lastMessage.created_at, id: lastMessage.id }, true);
+                  }
+                }}
+                className="mx-auto mt-2 flex min-h-10 items-center justify-center gap-2 rounded-xl border border-white/10 px-4 text-[11px] text-white/60 transition hover:bg-white/[0.05] disabled:opacity-50"
+              >
+                {olderConversationsLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                تحميل محادثات أقدم
+              </button>
+            )}
           </div>
           <footer className="border-t border-white/[0.08] px-4 py-3 text-[9px] text-white/30">
             <span className="font-mono">{t('privateConversation')}</span><span className="float-end text-[var(--success)]">● متصل</span>
@@ -469,7 +625,9 @@ export default function ChatPage() {
               {directCall.error && <p role="alert" className="border-b border-[var(--error)]/15 bg-[var(--error)]/[0.05] px-4 py-2 text-xs text-[var(--error)]">{directCall.error}</p>}
 
               <div className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6" style={{ backgroundImage: 'radial-gradient(rgba(255,255,255,0.035) 0.7px, transparent 0.7px)', backgroundSize: '18px 18px' }}>
-                {messages.length === 0 ? (
+                {messageLoading && messages.length === 0 ? (
+                  <div className="flex h-full min-h-64 items-center justify-center gap-2 text-xs text-white/55" role="status"><Loader2 className="h-4 w-4 animate-spin" /> جارٍ تحميل الرسائل…</div>
+                ) : messages.length === 0 ? (
                   <div className="flex h-full min-h-64 flex-col items-center justify-center text-center">
                     <span className="mb-4 rounded-full border border-[var(--accent)]/20 bg-[var(--accent)]/[0.06] p-1"><AnimatedAvatar src={activeUser.avatar_url} name={displayName(activeUser)} size="xl" /></span>
                     <p className="font-serif text-lg font-bold text-white">{displayName(activeUser)}</p>
@@ -478,6 +636,12 @@ export default function ChatPage() {
                   </div>
                 ) : (
                   <div className="mx-auto flex min-h-full max-w-3xl flex-col justify-end gap-3">
+                    {hasOlderMessages && (
+                      <button type="button" onClick={() => void loadOlderMessages()} disabled={olderMessagesLoading} className="mx-auto inline-flex items-center gap-2 rounded-full border border-white/10 px-3 py-2 text-[11px] text-white/60 transition hover:bg-white/[0.05] disabled:opacity-50">
+                        {olderMessagesLoading && <Loader2 className="h-3 w-3 animate-spin" />}
+                        تحميل رسائل أقدم
+                      </button>
+                    )}
                     <div className="mb-2 flex items-center gap-3 py-3">
                       <span className="h-px flex-1 bg-white/[0.08]" /><span className="font-mono text-[9px] text-white/30">بداية الإشارة</span><span className="h-px flex-1 bg-white/[0.08]" />
                     </div>

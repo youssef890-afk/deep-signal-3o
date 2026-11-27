@@ -17,7 +17,6 @@ interface Room {
   created_by: string;
   created_at: string;
   capacity: number;
-  invite_code: string;
   profiles: { username: string; avatar_url: string | null } | null;
   member_count: number;
 }
@@ -57,12 +56,7 @@ export default function RoomsPage() {
   const loadRooms = useCallback(async () => {
     if (!user) return;
     setLoadError('');
-    const { data, error } = await supabase
-      .from('rooms')
-      .select('id, name, description, created_by, created_at, capacity, invite_code, profiles:created_by(username, avatar_url)')
-      .eq('is_active', true)
-      .order('created_at', { ascending: false })
-      .limit(50);
+    const { data, error } = await supabase.rpc('list_public_rooms');
 
     if (error) {
       console.error('Could not load audio rooms:', error);
@@ -72,39 +66,18 @@ export default function RoomsPage() {
       return;
     }
 
-    const roomIds = (data ?? []).map((room) => room.id);
-    const { data: members, error: membersError } = roomIds.length
-      ? await supabase.from('room_members').select('room_id').in('room_id', roomIds)
-      : { data: [], error: null };
-
-    if (membersError) {
-      console.error('Could not load audio room member counts:', membersError);
-      setLoadError('تعذر تحميل عدد المشاركين الآن. حاول مرة أخرى بعد قليل.');
-      setRooms([]);
-      setLoading(false);
-      return;
-    }
-
-    const counts = new Map<string, number>();
-    for (const member of members ?? []) {
-      counts.set(member.room_id, (counts.get(member.room_id) ?? 0) + 1);
-    }
-    setRooms((data ?? []).map((room) => ({
+    setRooms(((data ?? []) as Room[]).map((room) => ({
       ...room,
       profiles: (Array.isArray(room.profiles) ? room.profiles[0] ?? null : room.profiles) as Room['profiles'],
-      member_count: counts.get(room.id) ?? 0,
-    })) as Room[]);
+      member_count: Number(room.member_count) || 0,
+    })));
     setLoading(false);
   }, [user]);
 
   useEffect(() => {
     void loadRooms();
-    const channel = supabase
-      .channel('active-rooms-list', { config: { private: true } })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'rooms' }, () => void loadRooms())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'room_members' }, () => void loadRooms())
-      .subscribe();
-    return () => { void supabase.removeChannel(channel); };
+    const refreshTimer = window.setInterval(() => void loadRooms(), 20_000);
+    return () => window.clearInterval(refreshTimer);
   }, [loadRooms]);
 
   async function createRoom(event: FormEvent<HTMLFormElement>) {
@@ -154,26 +127,25 @@ export default function RoomsPage() {
   async function openRoomByCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const code = joinCode.trim().toUpperCase();
-    if (!/^[A-F0-9]{12}$/.test(code)) {
-      setJoinCodeError('دخل الرمز كامل من 12 حرف أو رقم.');
+    if (!/^(?:[A-F0-9]{6}|[A-F0-9]{12})$/.test(code)) {
+      setJoinCodeError('دخل رمز الدعوة كامل من 6 أو 12 حرف أو رقم.');
       return;
     }
 
     setJoiningByCode(true);
     setJoinCodeError('');
-    const { data, error } = await supabase
-      .from('rooms')
-      .select('id')
-      .eq('invite_code', code)
-      .eq('is_active', true)
-      .maybeSingle();
+    const { data, error } = await supabase.rpc('resolve_room_invite', { p_code: code });
     setJoiningByCode(false);
     if (error || !data) {
       if (error) console.error('Could not find room by invite code:', error);
       setJoinCodeError('ما لقيناش غرفة نشيطة بهاد الرمز.');
       return;
     }
-    navigate(`/rooms/${data.id}`);
+    if (typeof data !== 'string') {
+      setJoinCodeError('ما لقيناش غرفة نشيطة بهاد الرمز.');
+      return;
+    }
+    navigate(`/rooms/${data}`, { state: { inviteCode: code } });
   }
 
   const filteredRooms = rooms.filter((room) =>
@@ -231,7 +203,7 @@ export default function RoomsPage() {
             aria-label="رمز الغرفة"
             className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 font-mono text-sm tracking-widest text-white outline-none placeholder:font-sans placeholder:text-xs placeholder:tracking-normal focus:border-[var(--accent)]/50"
           />
-          <button type="submit" disabled={joiningByCode || joinCode.length !== 12} className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] px-3 py-2.5 text-xs font-semibold text-[var(--accent)] disabled:opacity-45">
+          <button type="submit" disabled={joiningByCode || !/^(?:[A-F0-9]{6}|[A-F0-9]{12})$/.test(joinCode.trim())} className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[var(--accent)]/25 bg-[var(--accent-soft)] px-3 py-2.5 text-xs font-semibold text-[var(--accent)] disabled:opacity-45">
             {joiningByCode && <Loader2 className="h-4 w-4 animate-spin" />}
             دخول بالرمز
           </button>

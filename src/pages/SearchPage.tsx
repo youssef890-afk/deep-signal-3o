@@ -13,7 +13,7 @@ interface Profile {
   username: string;
   full_name?: string;
   avatar_url?: string;
-  display_id?: number;
+  display_id?: number | string;
 }
 
 /*
@@ -61,14 +61,11 @@ export default function SearchPage() {
       setLoading(true);
       setSearchError('');
       try {
-        // `display_id` is an integer column, so an ILIKE on it would be a type
-        // error. It is only matched exactly, and only when the term is numeric.
         const filters = [`username.ilike.%${term}%`, `full_name.ilike.%${term}%`];
         const formattedId = /^DS-(\d{1,9})#?$/i.exec(term);
         const numeric = formattedId
           ? Number(formattedId[1])
           : /^\d{1,9}$/.test(term) ? Number(term) : null;
-        if (numeric !== null) filters.push(`display_id.eq.${numeric}`);
 
         let query = supabase
           .from('profiles')
@@ -79,7 +76,21 @@ export default function SearchPage() {
 
         if (error) throw error;
         if (cancelled) return;
-        setResults((data as Profile[]) || []);
+        const matches = (data as Profile[]) || [];
+        if (numeric !== null) {
+          const displayId = `DS-${String(numeric).padStart(4, '0')}`;
+          const [integerMatch, textMatch] = await Promise.all([
+            supabase.from('profiles').select('id, username, full_name, avatar_url, display_id').eq('display_id', numeric).limit(5),
+            supabase.from('profiles').select('id, username, full_name, avatar_url, display_id').eq('display_id', displayId).limit(5),
+          ]);
+          if (cancelled) return;
+          for (const result of [integerMatch, textMatch]) {
+            // One of these exact lookups can return PostgreSQL's expected type
+            // mismatch while local and production schemas are being reconciled.
+            if (!result.error) matches.push(...(result.data as Profile[]));
+          }
+        }
+        setResults([...new Map(matches.map((profile) => [profile.id, profile])).values()].slice(0, 20));
       } catch (err) {
         if (!cancelled) {
           console.error('Error searching users:', err);

@@ -6,6 +6,7 @@ import { useModalScrollLock } from '@/hooks/useModalLayer';
 import { directionForLanguage, getStoredLanguage, translate } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import Avatar from '@/components/Avatar';
+import SafetyActions from '@/components/SafetyActions';
 
 export interface PostComment {
   id: string;
@@ -282,6 +283,13 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
             <button type="button" role="menuitem" onClick={() => void copyPostLink()} className="w-full rounded-lg px-3 py-2 text-right text-xs text-[var(--text)]/80 transition hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]">نسخ رابط المنشور</button>
           </div>}
         </div>
+        {currentUserId && currentUserId !== post.userId && (
+          <SafetyActions
+            targetUserId={post.userId}
+            targetPostId={post.id}
+            onBlocked={onEngagementChanged}
+          />
+        )}
       </header>
 
       {post.caption && (

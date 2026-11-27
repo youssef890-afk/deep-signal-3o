@@ -8,6 +8,7 @@ import AuthRobot from '@/components/AuthRobot';
 import LoginLanguagePicker from '@/components/LoginLanguagePicker';
 import { directionForLanguage, getStoredLanguage, setStoredLanguage, type Language } from '@/lib/i18n';
 import { formatAuthMessage, translateAuth } from '@/i18n/auth';
+import { getAdultSignupIssue } from '@/lib/ageEligibility';
 import { supabase } from '@/lib/supabase';
 
 type Screen =
@@ -29,6 +30,27 @@ function getErrorMessage(error: unknown, language: Language, fallback: 'loginErr
   const message = error instanceof Error ? error.message.toLowerCase() : '';
   if (message.includes('rate limit') || message.includes('too many')) return translateAuth(language, 'rateLimit');
   if (message.includes('fetch') || message.includes('network') || message.includes('timeout')) return translateAuth(language, 'networkError');
+  if (message.includes('already registered') || message.includes('already been registered') || message.includes('user already registered') || message.includes('مسجل')) {
+    return translateAuth(language, 'emailAlreadyRegistered');
+  }
+  if (message.includes('weak password') || message.includes('password should be') || message.includes('password must')) {
+    return translateAuth(language, 'passwordTooShort');
+  }
+  if (message.includes('invalid email') || message.includes('email address') && message.includes('invalid')) {
+    return translateAuth(language, 'emailInvalid');
+  }
+  if (message.includes('signup is disabled') || message.includes('signups not allowed')) {
+    return translateAuth(language, 'signupDisabled');
+  }
+  if (message.includes('unexpected failure') || message.includes('internal server') || message.includes('server error')) {
+    return translateAuth(language, 'accountSetupError');
+  }
+  if (message.includes('error sending confirmation email') || message.includes('confirmation email') || message.includes('smtp')) {
+    return translateAuth(language, 'emailDeliveryError');
+  }
+  if (message.includes('database') || message.includes('profile') || message.includes('constraint') || message.includes('insert')) {
+    return translateAuth(language, 'accountSetupError');
+  }
   return translateAuth(language, fallback);
 }
 
@@ -37,6 +59,40 @@ function getCodeError(error: unknown, language: Language) {
   if (message.includes('rate limit') || message.includes('too many')) return translateAuth(language, 'rateLimit');
   if (message.includes('fetch') || message.includes('network') || message.includes('timeout')) return translateAuth(language, 'networkError');
   return translateAuth(language, 'codeWrong');
+}
+
+function getLoginDiagnostic(error: unknown, language: Language) {
+  const message = error instanceof Error ? error.message.toLowerCase() : '';
+  if (message.includes('invalid login credentials')) {
+    if (language === 'ar') {
+      return {
+        text: 'تعذر تسجيل الدخول: إما أن البريد غير مسجل، أو أن كلمة المرور خطأ، أو أن الحساب لم يتأكد من البريد بعد.',
+        field: 'password' as ErrorField,
+      };
+    }
+    if (language === 'fr') {
+      return {
+        text: 'Connexion impossible : l’e-mail n’est peut-être pas enregistré, le mot de passe est incorrect, ou le compte n’a pas encore été confirmé.',
+        field: 'password' as ErrorField,
+      };
+    }
+    return {
+      text: 'Sign-in failed: the email may not be registered, the password may be incorrect, or the account email may not be confirmed yet.',
+      field: 'password' as ErrorField,
+    };
+  }
+  if (message.includes('email not confirmed')) {
+    if (language === 'ar') return { text: 'هذا الحساب موجود، لكن يجب تأكيد بريدك الإلكتروني أولاً. راجع صندوق الوارد أو أعد إرسال رمز التأكيد.', field: 'email' as ErrorField };
+    if (language === 'fr') return { text: 'Ce compte existe, mais vous devez confirmer votre adresse e-mail. Vérifiez votre boîte de réception ou renvoyez le code.', field: 'email' as ErrorField };
+    return { text: 'This account exists, but its email must be confirmed first. Check your inbox or resend the verification code.', field: 'email' as ErrorField };
+  }
+  if (message.includes('fetch') || message.includes('network') || message.includes('timeout')) {
+    return { text: translateAuth(language, 'networkError'), field: null };
+  }
+  if (message.includes('rate limit') || message.includes('too many')) {
+    return { text: translateAuth(language, 'rateLimit'), field: null };
+  }
+  return { text: translateAuth(language, 'loginError'), field: null };
 }
 
 function PasswordStrength({ password, language }: { password: string; language: Language }) {
@@ -206,10 +262,17 @@ export default function AuthEntryPage({ initialScreen = 'welcome' }: Props) {
   );
 
   const startSignUp = async () => {
-    const dateParts = birthDate.split('-').map(Number);
-    const date = new Date(dateParts[0], dateParts[1] - 1, dateParts[2]);
-    if (dateParts.length !== 3 || date.getFullYear() !== dateParts[0] || date.getMonth() !== dateParts[1] - 1 || date.getDate() !== dateParts[2] || date > new Date()) {
+    const ageIssue = getAdultSignupIssue(birthDate);
+    if (ageIssue === 'required') {
+      setFieldError(t('birthRequired'), 'birthDate');
+      return;
+    }
+    if (ageIssue === 'invalid') {
       setFieldError(t('birthInvalid'), 'birthDate');
+      return;
+    }
+    if (ageIssue === 'underage') {
+      setFieldError(t('adultOnly'), 'birthDate');
       return;
     }
     if (password.length < 8) {
@@ -221,7 +284,6 @@ export default function AuthEntryPage({ initialScreen = 'welcome' }: Props) {
     setBusy(true);
     setFieldError('');
     const result = await signUp(email, password, username.trim().toLowerCase(), {
-      birth_date: birthDate,
       full_name: displayName.trim() || undefined,
     });
     setBusy(false);
@@ -304,11 +366,16 @@ export default function AuthEntryPage({ initialScreen = 'welcome' }: Props) {
         setFieldError(t('emailInvalid'), 'email');
         return;
       }
+      if (!password) {
+        setFieldError(language === 'ar' ? 'أدخل كلمة المرور أولاً.' : language === 'fr' ? 'Saisissez votre mot de passe.' : 'Enter your password first.', 'password');
+        return;
+      }
       setBusy(true);
       const result = await signIn(cleanEmail, password);
       setBusy(false);
       if (result.error) {
-        setFieldError(t('loginError'));
+        const diagnostic = getLoginDiagnostic(result.error, language);
+        setFieldError(diagnostic.text, diagnostic.field);
         return;
       }
       navigate('/feed', { replace: true });
@@ -523,7 +590,7 @@ export default function AuthEntryPage({ initialScreen = 'welcome' }: Props) {
                 <form onSubmit={submit} className="space-y-4">
                   <label className="block">
                     <span className={labelClass}>{t('birthDate')}</span>
-                    <input type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} max={new Date().toISOString().slice(0, 10)} required className={fieldClass} />
+                    <input type="date" required value={birthDate} onChange={(event) => setBirthDate(event.target.value)} max={new Date().toISOString().slice(0, 10)} className={fieldClass} />
                   </label>
                   {inlineError('birthDate')}
                   <button type="submit" disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3 font-semibold text-[var(--accent-foreground)] disabled:opacity-60">
@@ -554,8 +621,10 @@ export default function AuthEntryPage({ initialScreen = 'welcome' }: Props) {
                   {renderField(t('email'), { type: 'email', value: email, onChange: (event) => setEmail(event.target.value), placeholder: t('emailPlaceholder'), autoComplete: 'email', dir: 'ltr', required: true }, 'mail')}
                   {inlineError('email')}
                   {renderPassword(t('password'), password, setPassword, 'current-password')}
-                  <button type="submit" disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3 font-semibold text-[var(--accent-foreground)] disabled:opacity-60">
-                    {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <button key="login-submit" type="submit" disabled={busy} aria-busy={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3 font-semibold text-[var(--accent-foreground)] disabled:opacity-60">
+                    <span aria-hidden={!busy} className={`grid h-4 w-4 shrink-0 place-items-center transition-opacity ${busy ? 'opacity-100' : 'opacity-0'}`}>
+                      <Loader2 className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
+                    </span>
                     {t('signIn')}
                   </button>
                   <div className="flex flex-wrap justify-between gap-3 text-sm">

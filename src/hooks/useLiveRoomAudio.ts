@@ -15,8 +15,9 @@ interface SignalMessage {
   candidate?: RTCIceCandidateInit;
 }
 
-export function useLiveRoomAudio(roomId: string, userId: string | undefined, isMember: boolean, muted: boolean) {
+export function useLiveRoomAudio(roomId: string, userId: string | undefined, isMember: boolean, muted: boolean, memberIds: string[]) {
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const listenerChannelsRef = useRef<RealtimeChannel[]>([]);
   const peersRef = useRef(new Map<string, RTCPeerConnection>());
   const localStreamRef = useRef<MediaStream | null>(null);
   const politeRef = useRef(new Map<string, boolean>());
@@ -29,6 +30,20 @@ export function useLiveRoomAudio(roomId: string, userId: string | undefined, isM
   const sendSignal = useCallback((message: SignalMessage) => {
     if (!channelRef.current) return;
     void channelRef.current.send({ type: 'broadcast', event: 'signal', payload: message });
+  }, []);
+
+  const stopAudio = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (stream) {
+      for (const peer of peersRef.current.values()) {
+        for (const sender of peer.getSenders()) {
+          if (sender.track && stream.getTracks().includes(sender.track)) peer.removeTrack(sender);
+        }
+      }
+      stream.getTracks().forEach((track) => track.stop());
+    }
+    localStreamRef.current = null;
+    setAudioStarted(false);
   }, []);
 
   const getPeer = useCallback((peerId: string) => {
@@ -81,50 +96,76 @@ export function useLiveRoomAudio(roomId: string, userId: string | undefined, isM
 
   useEffect(() => {
     if (!roomId || !userId || !isMember) return;
-    let active = true;
     const peers = peersRef.current;
-    const channel = supabase.channel(`room-audio:${roomId}`, { config: { private: true, broadcast: { self: false } } });
+    const polite = politeRef.current;
+    const makingOffer = makingOfferRef.current;
+    const ignoreOffer = ignoreOfferRef.current;
+    let active = true;
+    const channels: RealtimeChannel[] = [];
+    const ownChannel = supabase.channel(`room-audio:${roomId}:${userId}`, {
+      config: { private: true, broadcast: { self: false } },
+    });
+    channelRef.current = ownChannel;
+    channels.push(ownChannel);
 
-    channel.on('broadcast', { event: 'signal' }, async ({ payload }) => {
+    const handleSignal = (remoteUserId: string) => async ({ payload }: { payload: unknown }) => {
       const message = payload as SignalMessage;
-      if (!active || !message.from || message.from === userId || (message.to && message.to !== userId)) return;
-      const peer = getPeer(message.from);
+      // The per-sender topic is authorized against auth.uid() in RLS. This
+      // second check prevents a forged `from` field inside the payload.
+      if (!active || message.from !== remoteUserId || (message.to && message.to !== userId)) return;
+      const peer = getPeer(remoteUserId);
 
       try {
         if (message.description) {
-          const readyForOffer = !makingOfferRef.current.get(message.from) && (peer.signalingState === 'stable' || peer.signalingState === 'have-local-offer');
+          const readyForOffer = !makingOfferRef.current.get(remoteUserId) && (peer.signalingState === 'stable' || peer.signalingState === 'have-local-offer');
           const collision = message.description.type === 'offer' && !readyForOffer;
-          const ignoreOffer = !politeRef.current.get(message.from) && collision;
-          ignoreOfferRef.current.set(message.from, ignoreOffer);
+          const ignoreOffer = !politeRef.current.get(remoteUserId) && collision;
+          ignoreOfferRef.current.set(remoteUserId, ignoreOffer);
           if (ignoreOffer) return;
 
           await peer.setRemoteDescription(message.description);
           if (message.description.type === 'offer') {
             await peer.setLocalDescription();
-            if (peer.localDescription) sendSignal({ from: userId, to: message.from, description: peer.localDescription.toJSON() });
+            if (peer.localDescription) sendSignal({ from: userId, to: remoteUserId, description: peer.localDescription.toJSON() });
           }
-        } else if (message.candidate && !ignoreOfferRef.current.get(message.from)) {
+        } else if (message.candidate && !ignoreOfferRef.current.get(remoteUserId)) {
           await peer.addIceCandidate(message.candidate);
         }
       } catch (signalError) {
         console.error('Room audio signaling failed:', signalError);
       }
-    });
+    };
 
-    channel.subscribe((status) => {
+    ownChannel.subscribe((status) => {
       if (status === 'SUBSCRIBED' && active) sendSignal({ from: userId });
     });
-    channelRef.current = channel;
+
+    const remoteUserIds = [...new Set(memberIds)].filter((memberId) => memberId !== userId);
+    for (const remoteUserId of remoteUserIds) {
+      const listener = supabase.channel(`room-audio:${roomId}:${remoteUserId}`, {
+        config: { private: true, broadcast: { self: false } },
+      });
+      listener.on('broadcast', { event: 'signal' }, handleSignal(remoteUserId));
+      listener.subscribe((status) => {
+        if (status === 'SUBSCRIBED' && active) sendSignal({ from: userId });
+      });
+      channels.push(listener);
+    }
+    listenerChannelsRef.current = channels;
 
     return () => {
       active = false;
       channelRef.current = null;
-      void supabase.removeChannel(channel);
+      listenerChannelsRef.current = [];
+      for (const channel of channels) void supabase.removeChannel(channel);
       for (const peer of peers.values()) peer.close();
       peers.clear();
+      polite.clear();
+      makingOffer.clear();
+      ignoreOffer.clear();
       setRemoteAudio([]);
     };
-  }, [getPeer, isMember, roomId, sendSignal, userId]);
+  }, [getPeer, isMember, memberIds, roomId, sendSignal, userId]);
 
   useEffect(() => {
     for (const track of localStreamRef.current?.getAudioTracks() ?? []) track.enabled = !muted;
@@ -162,14 +203,16 @@ export function useLiveRoomAudio(roomId: string, userId: string | undefined, isM
     }
   }, [isMember, muted, sendSignal, userId]);
 
-  const stopAudio = useCallback(() => {
-    localStreamRef.current?.getTracks().forEach((track) => track.stop());
-    localStreamRef.current = null;
-    setAudioStarted(false);
-  }, []);
+  useEffect(() => {
+    if (!isMember) stopAudio();
+  }, [isMember, roomId, stopAudio]);
 
   useEffect(() => () => {
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
+    for (const peer of peersRef.current.values()) peer.close();
+    peersRef.current.clear();
+    for (const channel of listenerChannelsRef.current) void supabase.removeChannel(channel);
+    listenerChannelsRef.current = [];
   }, []);
 
   return { remoteAudio, audioStarted, error, startAudio, stopAudio };

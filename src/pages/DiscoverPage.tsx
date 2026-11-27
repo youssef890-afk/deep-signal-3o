@@ -20,6 +20,8 @@ export default function DiscoverPage() {
   const [posts, setPosts] = useState<PostCardPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [followingMap, setFollowingMap] = useState<Record<string, boolean>>({});
+  const [pendingFollowIds, setPendingFollowIds] = useState<Record<string, boolean>>({});
+  const [followError, setFollowError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const t = (key: Parameters<typeof translate>[1]) => translate(getStoredLanguage(), key);
@@ -43,7 +45,7 @@ export default function DiscoverPage() {
         const [profilesResult, postsResult] = await Promise.all([
           supabase
             .from('profiles')
-            .select('*')
+            .select('id, username, full_name, avatar_url, bio, created_at, cover_url, display_id')
             .order('created_at', { ascending: false })
             .limit(50),
           supabase
@@ -147,21 +149,36 @@ export default function DiscoverPage() {
   }, [refreshKey, user]);
 
   const toggleFollow = async (userId: string) => {
-    if (!user) return;
+    if (!user || pendingFollowIds[userId]) return;
     const isFollowing = followingMap[userId];
 
-    setFollowingMap((m) => ({ ...m, [userId]: !isFollowing }));
+    setPendingFollowIds((current) => ({ ...current, [userId]: true }));
+    setFollowError('');
+    try {
+      const result = isFollowing
+        ? await supabase
+          .from('follows')
+          .delete()
+          .eq('follower_id', user.id)
+          .eq('following_id', userId)
+        : await supabase
+          .from('follows')
+          .insert({ follower_id: user.id, following_id: userId });
+      if (result.error) throw result.error;
 
-    if (isFollowing) {
-      await supabase
-        .from('follows')
-        .delete()
-        .eq('follower_id', user.id)
-        .eq('following_id', userId);
-    } else {
-      await supabase
-        .from('follows')
-        .insert({ follower_id: user.id, following_id: userId });
+      setFollowingMap((current) => ({ ...current, [userId]: !isFollowing }));
+      setUsers((current) => current.map((suggested) =>
+        suggested.id === userId ? { ...suggested, isFollowing: !isFollowing } : suggested
+      ));
+    } catch (error) {
+      console.error('Could not update follow relationship:', error);
+      setFollowError('تعذر تحديث المتابعة الآن. حاول مرة أخرى.');
+    } finally {
+      setPendingFollowIds((current) => {
+        const next = { ...current };
+        delete next[userId];
+        return next;
+      });
     }
   };
 
@@ -190,6 +207,7 @@ export default function DiscoverPage() {
         </div>
         <p className="text-sm text-white/50">منشورات جديدة وحسابات تستحق المتابعة</p>
       </div>
+      {followError && <p role="alert" className="mb-4 rounded-xl border border-[var(--error)]/20 bg-[var(--error)]/[0.06] px-4 py-3 text-sm text-[var(--error)]">{followError}</p>}
 
       <section className="mb-8" aria-labelledby="discover-posts-title">
         <h2 id="discover-posts-title" className="mb-3 text-lg font-bold text-white">منشورات حديثة</h2>
@@ -247,14 +265,17 @@ export default function DiscoverPage() {
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => toggleFollow(u.id)}
-                  className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-bold transition-all ${
+                  disabled={Boolean(pendingFollowIds[u.id])}
+                  aria-busy={Boolean(pendingFollowIds[u.id])}
+                  className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-bold transition-all disabled:cursor-wait disabled:opacity-60 ${
                     isFollowing
                       ? 'bg-white/10 text-white hover:bg-white/20'
                       : 'bg-[var(--accent)] text-[var(--accent-foreground)] hover:brightness-110'
                   }`}
                 >
-                  {isFollowing ? (
+                  {pendingFollowIds[u.id] ? <Loader2 className="w-4 h-4 animate-spin" /> : isFollowing ? (
                     <><UserCheck className="w-4 h-4" /> متابَع</>
                   ) : (
                     <><UserPlus className="w-4 h-4" /> متابعة</>

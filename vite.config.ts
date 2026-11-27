@@ -4,14 +4,13 @@ import { fileURLToPath, URL } from 'node:url';
 import { loadEnv } from 'vite';
 
 export default defineConfig(({ mode }) => {
-  const domain = loadEnv(mode, process.cwd(), 'DEEP_SIGNAL_').DEEP_SIGNAL_VERCEL_DOMAIN?.trim();
+  const env = loadEnv(mode, process.cwd(), ['DEEP_SIGNAL_', 'VITE_']);
+  const domain = env.DEEP_SIGNAL_VERCEL_DOMAIN?.trim()
+    || env.VITE_PUBLIC_API_ORIGIN?.trim()
+    || 'youssef-app.vercel.app';
   const target = domain
     ? domain.startsWith('http://') || domain.startsWith('https://') ? domain : `https://${domain}`
     : undefined;
-
-  if (!target) {
-    console.warn('Set DEEP_SIGNAL_VERCEL_DOMAIN to proxy /api requests during local development.');
-  }
 
   return {
     plugins: [react()],

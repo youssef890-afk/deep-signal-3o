@@ -1,15 +1,20 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUp, Check, ChevronDown, Download, Loader2, Paperclip, Plus, Sparkles, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Download, History, Loader2, Paperclip, Plus, Sparkles, X } from 'lucide-react';
 import AuthRobot from '@/components/AuthRobot';
+import { useAuth } from '@/context/AuthContext';
 import { directionForLanguage, getStoredLanguage, LANGUAGE_CHANGE_EVENT, translate, type Language, type TranslationKey } from '@/lib/i18n';
 import { sendJokalMessage, type JokalImagePayload } from '@/lib/jokal/client';
 import { JOKAL_LIMITS, type JokalProposal, type JokalStage } from '@/lib/jokal/types';
+import { supabase } from '@/lib/supabase';
 import { compressImage } from '@/utils/compressImage';
 
 type ChatMessage = { role: 'user' | 'assistant'; content: string; image?: JokalImagePayload };
+type SavedConversation = { id: string; title: string | null; stage: string; updated_at: string };
 type AiMessageKey = Parameters<typeof translate>[1];
 type AssistantMode = 'signal' | 'image';
+
+const JOKAL_STAGES: JokalStage[] = ['conversation', 'analysis', 'clarifying_questions', 'proposal', 'approval', 'project', 'builder', 'usage', 'providers', 'security'];
 
 const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_IMAGE_SIZE_BYTES = 4 * 1024 * 1024;
@@ -136,6 +141,7 @@ function ProposalView({ proposal, t }: { proposal: JokalProposal; t: (key: AiMes
 }
 
 export default function JokalPage() {
+  const { user } = useAuth();
   const [language, setLanguage] = useState<Language>(getStoredLanguage);
   const reduceMotion = useReducedMotion();
   const t = (key: AiMessageKey) => translate(language, key);
@@ -152,11 +158,17 @@ export default function JokalPage() {
   const [coolingDown, setCoolingDown] = useState(false);
   const [error, setError] = useState('');
   const [proposalOpen, setProposalOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [savedConversations, setSavedConversations] = useState<SavedConversation[]>([]);
+  const [openingConversationId, setOpeningConversationId] = useState<string | null>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const hasConversation = messages.length > 0;
+  const currentUserId = user?.id;
 
   useEffect(() => {
     const handleLanguageChange = (event: Event) => {
@@ -165,6 +177,37 @@ export default function JokalPage() {
     window.addEventListener(LANGUAGE_CHANGE_EVENT, handleLanguageChange);
     return () => window.removeEventListener(LANGUAGE_CHANGE_EVENT, handleLanguageChange);
   }, []);
+
+  useEffect(() => {
+    if (!historyOpen || !currentUserId) return;
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError('');
+    const loadConversations = async () => {
+      try {
+        const { data, error: queryError } = await supabase
+          .from('jokal_conversations')
+          .select('id, title, stage, updated_at')
+          .eq('user_id', currentUserId)
+          .order('updated_at', { ascending: false })
+          .limit(30);
+        if (!active) return;
+        if (queryError) {
+          console.error('Saved Jokal conversations could not be loaded:', queryError);
+          setHistoryError(translate(language, 'conversationLoadFailed'));
+        } else {
+          setSavedConversations((data ?? []) as SavedConversation[]);
+        }
+      } catch (queryError) {
+        console.error('Saved Jokal conversations could not be loaded:', queryError);
+        if (active) setHistoryError(translate(language, 'conversationLoadFailed'));
+      } finally {
+        if (active) setHistoryLoading(false);
+      }
+    };
+    void loadConversations();
+    return () => { active = false; };
+  }, [currentUserId, historyOpen, language]);
 
   useEffect(() => {
     if (!coolingDown) return;
@@ -214,7 +257,93 @@ export default function JokalPage() {
     if (imageInputRef.current) imageInputRef.current.value = '';
     setError('');
     setProposalOpen(false);
+    setHistoryOpen(false);
     window.setTimeout(() => textareaRef.current?.focus(), 0);
+  }
+
+  async function openSavedConversation(conversation: SavedConversation) {
+    if (!user || openingConversationId) return;
+    setOpeningConversationId(conversation.id);
+    setHistoryError('');
+    try {
+      const { data, error: queryError } = await supabase
+        .from('jokal_messages')
+        .select('id, role, content, created_at')
+        .eq('conversation_id', conversation.id)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(200);
+      if (queryError) throw queryError;
+
+      const restoredMessages = (data ?? [])
+        .slice()
+        .reverse()
+        .filter((item) => item.role === 'user' || item.role === 'assistant')
+        .map((item) => ({ role: item.role as ChatMessage['role'], content: item.content }));
+      setMessages(restoredMessages);
+      setConversationId(conversation.id);
+      setStage(JOKAL_STAGES.includes(conversation.stage as JokalStage) ? conversation.stage as JokalStage : 'conversation');
+      setProposal(null);
+      setClarifyingQuestions([]);
+      setDraft('');
+      setMode('signal');
+      setError('');
+      setHistoryOpen(false);
+    } catch (loadError) {
+      console.error('Saved Jokal conversation could not be opened:', loadError);
+      setHistoryError(t('conversationLoadFailed'));
+    } finally {
+      setOpeningConversationId(null);
+    }
+  }
+
+  async function persistConversation(
+    userMessage: ChatMessage,
+    assistantMessage: ChatMessage | null,
+    nextStage: JokalStage,
+  ) {
+    if (!user) throw new Error('Authenticated user is required to save a Jokal conversation.');
+    let activeConversationId = conversationId;
+
+    if (!activeConversationId) {
+      const { data, error: createError } = await supabase
+        .from('jokal_conversations')
+        .insert({ user_id: user.id, title: userMessage.content.slice(0, 200), stage: nextStage })
+        .select('id')
+        .single();
+      if (createError) throw createError;
+      activeConversationId = data.id;
+      setConversationId(activeConversationId);
+    }
+
+    const rows = [userMessage, ...(assistantMessage ? [assistantMessage] : [])]
+      .filter((item) => item.content.trim())
+      .map((item) => ({ conversation_id: activeConversationId!, role: item.role, content: item.content }));
+    if (rows.some((item) => item.content.length > 8000)) {
+      throw new Error('Jokal transcript message exceeds the database content limit.');
+    }
+    for (const row of rows) {
+      const { error: saveError } = await supabase.from('jokal_messages').insert(row);
+      if (saveError) throw saveError;
+    }
+
+    const { error: updateError } = await supabase
+      .from('jokal_conversations')
+      .update({ stage: nextStage })
+      .eq('id', activeConversationId)
+      .eq('user_id', user.id);
+    if (updateError) throw updateError;
+
+    setSavedConversations((current) => {
+      const existing = current.find((item) => item.id === activeConversationId);
+      const next: SavedConversation = {
+        id: activeConversationId!,
+        title: existing?.title ?? userMessage.content.slice(0, 200),
+        stage: nextStage,
+        updated_at: new Date().toISOString(),
+      };
+      return [next, ...current.filter((item) => item.id !== activeConversationId)].slice(0, 30);
+    });
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -254,7 +383,6 @@ export default function JokalPage() {
         return;
       }
 
-      if (result.conversationId) setConversationId(result.conversationId);
       setStage(result.stage);
       setClarifyingQuestions(result.clarifyingQuestions);
       if (result.proposal) setProposal(result.proposal);
@@ -272,11 +400,18 @@ export default function JokalPage() {
           ...(result.image ? { image: result.image } : {}),
         }
         : null;
-      setMessages((current) => [
-        ...current,
+      const nextMessages = [
+        ...messages,
         userMessage,
         ...(assistantMessage ? [assistantMessage] : []),
-      ]);
+      ];
+      setMessages(nextMessages);
+      try {
+        await persistConversation(userMessage, assistantMessage, result.stage);
+      } catch (saveError) {
+        console.error('Jokal response was received but its transcript could not be saved:', saveError);
+        setError(t('conversationSaveFailed'));
+      }
       setDraft('');
       setImageFile(null);
       setImagePreviewUrl(null);
@@ -339,10 +474,35 @@ export default function JokalPage() {
             </div>
           </div>
         </div>
-        <button type="button" onClick={startNewProject} className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] px-2.5 text-xs text-white/70 transition hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] sm:gap-2 sm:px-3 sm:text-sm">
-          <Plus className="h-4 w-4" /> {t('newProject')}
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button type="button" onClick={() => setHistoryOpen((open) => !open)} aria-expanded={historyOpen} className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[var(--border)] px-2 text-xs text-white/70 transition hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] sm:gap-2 sm:px-3 sm:text-sm">
+            <History className="h-4 w-4" /><span className="hidden sm:inline">{t('previousConversations')}</span>
+          </button>
+          <button type="button" onClick={startNewProject} className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[var(--border)] px-2 text-xs text-white/70 transition hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] sm:gap-2 sm:px-3 sm:text-sm">
+            <Plus className="h-4 w-4" /><span className="hidden sm:inline">{t('newProject')}</span>
+          </button>
+        </div>
       </header>
+
+      {historyOpen && (
+        <section aria-label={t('previousConversations')} className="mb-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3">
+          <h2 className="mb-2 px-1 text-xs font-semibold text-white/70">{t('previousConversations')}</h2>
+          {historyLoading ? <div className="flex items-center justify-center gap-2 py-5 text-xs text-white/50"><Loader2 className="h-4 w-4 animate-spin" />{t('loading')}</div> : historyError ? (
+            <p role="alert" className="px-2 py-4 text-xs text-[var(--error)]">{historyError}</p>
+          ) : savedConversations.length === 0 ? (
+            <p className="px-2 py-4 text-xs text-white/45">{t('noSavedConversations')}</p>
+          ) : (
+            <div className="max-h-64 space-y-1 overflow-y-auto">
+              {savedConversations.map((conversation) => (
+                <button key={conversation.id} type="button" disabled={Boolean(openingConversationId)} onClick={() => void openSavedConversation(conversation)} className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-right text-xs transition hover:bg-white/[0.06] disabled:opacity-50 ${conversation.id === conversationId ? 'bg-white/[0.05] text-white' : 'text-white/65'}`}>
+                  <span className="min-w-0 flex-1 truncate">{conversation.title || t('conversationHeading')}</span>
+                  {openingConversationId === conversation.id && <Loader2 className="h-4 w-4 shrink-0 animate-spin" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {!hasConversation ? (
         <section className="flex min-h-[min(62vh,620px)] flex-col items-center justify-center py-4 text-center">

@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 import { useLiveRoomAudio } from '@/hooks/useLiveRoomAudio';
+import { useHostHeartbeat } from '@/hooks/useRoomPresence';
 import { useOnlineUsers } from '@/hooks/useOnlinePresence';
 import {
   Loader2,
@@ -30,7 +31,8 @@ interface Room {
   created_at: string;
   is_active: boolean;
   capacity: number;
-  invite_code: string;
+  invite_code: string | null;
+  member_count: number;
   profiles: RoomProfile | null;
 }
 
@@ -56,6 +58,8 @@ export default function RoomDetailPage() {
   const { user } = useAuth();
   const { onlineIds } = useOnlineUsers();
   const navigate = useNavigate();
+  const location = useLocation();
+  const inviteCode = (location.state as { inviteCode?: string } | null)?.inviteCode ?? null;
 
   const [room, setRoom] =
     useState<Room | null>(null);
@@ -84,12 +88,15 @@ export default function RoomDetailPage() {
   const [inviteCopied, setInviteCopied] = useState(false);
 
   const isMember = members.some((member) => member.user_id === user?.id);
-    const liveAudio = useLiveRoomAudio(roomId ?? '', user?.id, isMember, isMuted);
+  useHostHeartbeat(Boolean(room?.is_active && isMember && room.created_by === user?.id), roomId ?? null);
+    const roomMemberIds = useMemo(
+      () => members.map((member) => member.user_id).sort(),
+      [members]
+    );
+    const liveAudio = useLiveRoomAudio(roomId ?? '', user?.id, isMember, isMuted, roomMemberIds);
 
     const sortedMembers = useMemo(() => {
       if (!room) return members;
-      const host = members.find((m) => m.user_id === room.created_by);
-      if (!host) return members;
       return [...members].sort((a, b) => {
         if (a.user_id === room.created_by) return -1;
         if (b.user_id === room.created_by) return 1;
@@ -100,18 +107,13 @@ export default function RoomDetailPage() {
   const fetchRoom = useCallback(async () => {
     if (!roomId) return;
 
-    const {
-      data,
-      error,
-    } = await supabase
-      .from('rooms')
-      .select(
-        `*, profiles:created_by (username, avatar_url)`
-      )
-      .eq('id', roomId)
-      .single();
+    const { data, error } = await supabase.rpc('get_room_details', {
+      p_room_id: roomId,
+      p_invite_code: inviteCode,
+    });
+    const roomData = Array.isArray(data) ? data[0] : null;
 
-    if (error || !data) {
+    if (error || !roomData) {
       console.error(
         'Error loading room:',
         error
@@ -121,14 +123,17 @@ export default function RoomDetailPage() {
       return;
     }
 
-    if (data.is_active === false) {
+    if (roomData.is_active === false) {
       navigate('/rooms');
       return;
     }
 
-    setRoom(data as Room);
+    setRoom({
+      ...(roomData as Room),
+      profiles: Array.isArray(roomData.profiles) ? roomData.profiles[0] ?? null : roomData.profiles,
+    });
     setLoading(false);
-  }, [roomId, navigate]);
+  }, [roomId, navigate, inviteCode]);
 
   const fetchMembers = useCallback(async () => {
     if (!roomId) return;
@@ -156,9 +161,11 @@ export default function RoomDetailPage() {
       return;
     }
 
-    setMembers(
-      (data as RoomMember[]) || []
-    );
+    const nextMembers = (data as RoomMember[]) || [];
+    setMembers(nextMembers);
+    if (nextMembers.length > 0) {
+      setRoom((previous) => previous ? { ...previous, member_count: nextMembers.length } : previous);
+    }
   }, [roomId]);
 
   const subscribeToMembers = useCallback(() => {
@@ -191,30 +198,9 @@ export default function RoomDetailPage() {
 
   useEffect(() => {
     if (!roomId) return;
-
-    const channel = supabase
-      .channel(`room-status-${roomId}`, { config: { private: true } })
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'rooms',
-          filter: `id=eq.${roomId}`,
-        },
-        ({ new: updatedRoom }) => {
-          if (updatedRoom.is_active === false) {
-            alert('انتهت الجلسة لأن صاحب الغرفة لم يعد متصلاً.');
-            navigate('/rooms');
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(channel);
-    };
-  }, [roomId, navigate]);
+    const refreshTimer = window.setInterval(() => void fetchRoom(), 15_000);
+    return () => window.clearInterval(refreshTimer);
+  }, [roomId, fetchRoom]);
 
   useEffect(() => {
     if (!roomId) {
@@ -224,20 +210,15 @@ export default function RoomDetailPage() {
 
     void fetchRoom();
     void fetchMembers();
+  }, [roomId, navigate, fetchRoom, fetchMembers]);
 
-    const cleanup = subscribeToMembers();
-    return () => {
-      cleanup();
-    };
-  }, [roomId, navigate, fetchRoom, fetchMembers, subscribeToMembers]);
+  useEffect(() => {
+    if (!roomId || !isMember) return;
+    return subscribeToMembers();
+  }, [roomId, isMember, subscribeToMembers]);
 
   async function joinRoom() {
     if (!user || !roomId || !room) return;
-
-    if (members.length >= room.capacity) {
-      setJoinError('الغرفة مكتملة العدد.');
-      return;
-    }
 
     const alreadyMember =
       members.some(
@@ -249,13 +230,10 @@ export default function RoomDetailPage() {
       return;
     }
 
-    const { error } = await supabase
-      .from('room_members')
-      .upsert({
-        room_id: roomId,
-        user_id: user.id,
-        role: 'member',
-      }, { onConflict: 'room_id,user_id', ignoreDuplicates: true });
+    const { error } = await supabase.rpc('join_room', {
+      p_room_id: roomId,
+      p_invite_code: inviteCode,
+    });
 
     if (error) {
       console.error('Could not join room:', error);
@@ -266,11 +244,13 @@ export default function RoomDetailPage() {
     }
 
     setJoinError('');
+    navigate(`/rooms/${roomId}`, { replace: true, state: null });
     await fetchMembers();
+    await fetchRoom();
   }
 
   async function copyInviteCode() {
-    if (!room) return;
+    if (!room?.invite_code) return;
     try {
       if (!navigator.clipboard?.writeText) {
         window.prompt('انسخ رمز دعوة الغرفة:', room.invite_code);
@@ -288,13 +268,7 @@ export default function RoomDetailPage() {
   async function leaveRoom() {
     if (!user || !roomId) return;
 
-    const {
-      error,
-    } = await supabase
-      .from('room_members')
-      .delete()
-      .eq('room_id', roomId)
-      .eq('user_id', user.id);
+    const { error } = await supabase.rpc('leave_room', { p_room_id: roomId });
 
     if (error) {
       console.error('Could not leave room:', error);
@@ -305,9 +279,7 @@ export default function RoomDetailPage() {
     navigate('/rooms');
   }
 
-  async function kickMember(
-    memberTableId: string
-  ) {
+  async function kickMember(memberUserId: string) {
     if (
       !user ||
       !room ||
@@ -316,12 +288,10 @@ export default function RoomDetailPage() {
       return;
     }
 
-    const {
-      error,
-    } = await supabase
-      .from('room_members')
-      .delete()
-      .eq('id', memberTableId);
+    const { error } = await supabase.rpc('remove_room_member', {
+      p_room_id: room.id,
+      p_user_id: memberUserId,
+    });
 
     if (error) {
       console.error('Could not remove room member:', error);
@@ -455,14 +425,14 @@ export default function RoomDetailPage() {
               <span className="h-2 w-2 rounded-full bg-green-400 animate-pulse" />
               <span className="text-xs font-semibold text-green-400">مباشر</span>
             </div>
-            <div className="rounded-full bg-white/5 px-3 py-1.5 text-sm font-medium text-white/70">{sortedMembers.length}/{room.capacity}</div>
+              <div className="rounded-full bg-white/5 px-3 py-1.5 text-sm font-medium text-white/70">{room.member_count}/{room.capacity}</div>
           </div>
         </div>
       </div>
 
       {isCreator && (
         <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-3">
-          <code className="font-mono text-sm font-bold text-green-400 select-all tracking-wide">{room.invite_code}</code>
+          {room.invite_code && <code className="font-mono text-sm font-bold text-green-400 select-all tracking-wide">{room.invite_code}</code>}
           <button
             type="button"
             onClick={() => void copyInviteCode()}
@@ -542,7 +512,7 @@ export default function RoomDetailPage() {
                     )}
                     {isCreator && member.user_id !== user?.id && (
                       <button
-                        onClick={() => void kickMember(member.id)}
+                        onClick={() => void kickMember(member.user_id)}
                         className="absolute -top-1 -right-1 p-1 rounded-full text-red-400 hover:bg-red-500/20 transition"
                         aria-label="طرد العضو"
                       >

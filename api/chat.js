@@ -24,6 +24,30 @@ function sendError(res, status, code, error) {
   return res.status(status).json({ error, code });
 }
 
+function applyCors(req, res) {
+  const origin = req.headers.origin;
+  const configuredOrigins = (process.env.JOKAL_CORS_ORIGINS || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const allowedOrigins = new Set([
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+    ...configuredOrigins,
+  ]);
+
+  res.setHeader('Vary', 'Origin');
+  if (origin && allowedOrigins.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Max-Age', '86400');
+    return true;
+  }
+  return false;
+}
+
 function getProviderError(response, apiKey) {
   return response.json()
     .then((body) => {
@@ -105,6 +129,10 @@ function providerParts(data) {
 }
 
 export default async function handler(req, res) {
+  const originAllowed = applyCors(req, res);
+  if (req.method === 'OPTIONS') {
+    return originAllowed ? res.status(204).end() : sendError(res, 403, 'ORIGIN_NOT_ALLOWED', 'الطلب غير مسموح.');
+  }
   if (req.method !== 'POST') {
     return sendError(res, 405, 'METHOD_NOT_ALLOWED', 'الطريقة غير مدعومة.');
   }

@@ -2,16 +2,20 @@ import {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { setAuthPersistence, supabase } from "../lib/supabase";
+import { buildRecoveryUsername } from "../lib/profileRecovery";
 
 interface Profile {
   id: string;
   username: string;
   full_name?: string | null;
+  created_at: string;
+  cover_url?: string | null;
   bio: string | null;
   avatar_url?: string | null;
   avatar_config?: Record<string, string> | null;
@@ -21,7 +25,7 @@ interface Profile {
   avatar_generations_used?: number;
   last_avatar_generated_at?: string | null;
   onboarding_completed?: boolean;
-  display_id?: number | null;
+  display_id?: number | string | null;
 }
 
 interface AuthContextType {
@@ -71,44 +75,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileLoadError, setProfileLoadError] = useState(false);
+  const profileLoadsRef = useRef(new Map<string, Promise<void>>());
 
   const ensureProfileExists = async (userData: User) => {
-    try {
-      const { data: existing } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('id', userData.id)
-        .maybeSingle();
+    const { data: existing, error: lookupError } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('id', userData.id)
+      .maybeSingle();
 
-      if (existing) return;
+    if (lookupError) throw new Error('تعذر التحقق من الملف الشخصي. تحقق من الاتصال وحاول مرة أخرى.');
+    if (existing) return;
 
-      const email = userData.email || '';
-      const meta = userData.user_metadata || {};
-      const raw = (meta.username || email.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20) || 'user';
+    const meta = userData.user_metadata || {};
+    const username = buildRecoveryUsername(meta.username, userData.id);
+    const { error: insertError } = await supabase.from('profiles').insert({
+      id: userData.id,
+      username,
+      full_name: typeof meta.full_name === 'string' ? meta.full_name : '',
+      avatar_url: typeof meta.avatar_url === 'string' ? meta.avatar_url : null,
+    });
 
-      let finalUsername = raw;
-      let counter = 0;
-      while (counter < 50) {
-        const { data: exists } = await supabase
-          .from('profiles')
-          .select('id')
-          .eq('username', finalUsername)
-          .maybeSingle();
-        if (!exists) break;
-        counter++;
-        finalUsername = raw.slice(0, 15) + '_' + counter;
-      }
+    if (!insertError) return;
 
-      await supabase.from('profiles').insert({
-        id: userData.id,
-        username: finalUsername,
-        full_name: meta.full_name || meta.name || '',
-        avatar_url: meta.avatar_url || meta.picture || null,
-      });
+    // The signup trigger or another tab may have created the same row meanwhile.
+    const { data: recovered, error: recoveryLookupError } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('id', userData.id)
+      .maybeSingle();
+    if (recovered && !recoveryLookupError) return;
 
-    } catch (e) {
-      console.error('ensureProfileExists error:', e);
-    }
+    throw new Error('تعذر استعادة الملف الشخصي. أعد المحاولة بعد التحقق من الاتصال.');
   };
 
   const loadProfile = async (userId: string) => {
@@ -117,36 +115,95 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.log('SKIP LOAD PROFILE - recovery mode');
       return;
     }
-    setProfileLoading(true);
-    setProfileLoadError(false);
-    try {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", userId)
-        .maybeSingle();
 
-      if (error) {
+    const inFlightLoad = profileLoadsRef.current.get(userId);
+    if (inFlightLoad) return inFlightLoad;
+
+    const loadTask = (async () => {
+      setProfileLoading(true);
+      setProfileLoadError(false);
+      try {
+        const { data: publicProfile, error } = await supabase
+          .from("profiles")
+          .select("id, username, full_name, avatar_url, bio, created_at")
+          .eq("id", userId)
+          .maybeSingle();
+
+        if (error) {
+          console.error("Profile loading error:", error);
+          setProfile(null);
+          setProfileLoadError(true);
+          return;
+        }
+
+        if (!publicProfile) {
+          console.error("Profile loading error: no row was returned for the signed-in user");
+          setProfile(null);
+          setProfileLoadError(true);
+          return;
+        }
+
+        const [publicExtrasResult, privateProfileResult] = await Promise.all([
+          supabase
+            .from("profiles")
+            .select("cover_url, display_id, avatar_type, avatar_emoji, avatar_config")
+            .eq("id", userId)
+            .maybeSingle(),
+          supabase.rpc('get_my_profile_private'),
+        ]);
+
+        let publicExtras: Partial<Profile> = {};
+        if (publicExtrasResult.error) {
+          console.warn('Optional public profile fields are unavailable:', publicExtrasResult.error.code);
+        } else if (publicExtrasResult.data) {
+          publicExtras = publicExtrasResult.data;
+        }
+
+        let privateProfile = Array.isArray(privateProfileResult.data)
+          ? privateProfileResult.data[0]
+          : privateProfileResult.data;
+        const missingPrivateProfileRpc = Boolean(
+          privateProfileResult.error
+          && ['PGRST202', '42883'].includes(privateProfileResult.error.code)
+          && /get_my_profile_private/i.test(
+            `${privateProfileResult.error.message} ${privateProfileResult.error.details ?? ''}`,
+          ),
+        );
+
+        if (missingPrivateProfileRpc) {
+          // This path is only for the pre-migration schema. If column grants have
+          // already been narrowed, RLS/SQL privileges reject the legacy read.
+          const legacyPrivateResult = await supabase
+            .from('profiles')
+            .select('pending_avatar_url, avatar_generations_used, last_avatar_generated_at, onboarding_completed')
+            .eq('id', userId)
+            .maybeSingle();
+          if (legacyPrivateResult.error) {
+            console.warn('Private profile RPC is missing and legacy private columns are not readable.');
+          } else {
+            privateProfile = legacyPrivateResult.data;
+          }
+        } else if (privateProfileResult.error) {
+          console.warn('Private profile fields are unavailable:', privateProfileResult.error.code);
+        }
+
+        setProfile({ ...publicProfile, ...publicExtras, ...(privateProfile ?? {}) });
+      } catch (error) {
         console.error("Profile loading error:", error);
         setProfile(null);
         setProfileLoadError(true);
-        return;
+      } finally {
+        setProfileLoading(false);
       }
+    })();
 
-      if (!data) {
-        console.error("Profile loading error: profile row was not found");
-        setProfile(null);
-        setProfileLoadError(true);
-        return;
-      }
-
-      setProfile(data);
-    } catch (error) {
-      console.error("Profile loading error:", error);
-      setProfile(null);
-      setProfileLoadError(true);
+    profileLoadsRef.current.set(userId, loadTask);
+    try {
+      await loadTask;
     } finally {
-      setProfileLoading(false);
+      if (profileLoadsRef.current.get(userId) === loadTask) {
+        profileLoadsRef.current.delete(userId);
+      }
     }
   };
 
@@ -167,7 +224,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         if (session?.user) {
           setProfileLoading(true);
-          await ensureProfileExists(session.user);
+          try {
+            await ensureProfileExists(session.user);
+          } catch {
+            console.error('Profile recovery could not complete.');
+          }
           await loadProfile(session.user.id);
         }
       } catch (error) {
@@ -202,7 +263,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             setProfileLoading(false);
             return;
           }
-          void ensureProfileExists(session.user).then(() => loadProfile(session.user.id));
+          void ensureProfileExists(session.user)
+            .catch(() => console.error('Profile recovery could not complete.'))
+            .then(() => loadProfile(session.user.id));
         }, 0);
       } else {
         window.clearTimeout(profileSyncTimeout);
@@ -496,7 +559,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshProfile = async () => {
     if (!user?.id) return;
-    await ensureProfileExists(user);
+    try {
+      await ensureProfileExists(user);
+    } catch {
+      console.error('Profile recovery could not complete.');
+    }
     await loadProfile(user.id);
   };
 

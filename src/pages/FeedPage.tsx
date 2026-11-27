@@ -3,8 +3,9 @@ import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 import PostCard, { type PostCardPost } from '@/components/PostCard';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowUpLeft, Compass, Image, Mic2, Plus, Smile, Sparkles, Video } from 'lucide-react';
+import { ArrowUpLeft, Compass, Image, Loader2, Mic2, Plus, Smile, Sparkles, Video } from 'lucide-react';
 import { CreatePostModal } from '@/components/CreatePostModal';
+import StoriesStrip from '@/components/StoriesStrip';
 import Avatar from '@/components/Avatar';
 import { Button, Card } from '@/components/ui';
 import { useOnlinePresenceProfiles, useOnlineUsers, type PresenceProfile } from '@/hooks/useOnlinePresence';
@@ -39,6 +40,8 @@ function PresencePerson({ profile, online, status, dimmed = false }: {
   );
 }
 
+const FEED_PAGE_SIZE = 40;
+
 export default function FeedPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -55,6 +58,9 @@ export default function FeedPage() {
   const [loading, setLoading] = useState(true);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
+  const [feedPage, setFeedPage] = useState(0);
+  const [hasMorePosts, setHasMorePosts] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
   const otherOnlineIds = onlineIds.filter((id) => id !== user?.id);
   const onlineProfilesById = new Map(onlineProfiles.map((onlineProfile) => [onlineProfile.id, onlineProfile]));
@@ -77,6 +83,13 @@ export default function FeedPage() {
     .filter((person, index, profiles) => person.id !== user?.id && profiles.findIndex((item) => item.id === person.id) === index)
     .slice(0, 12);
 
+  const refreshFeed = () => {
+    setFeedPage(0);
+    setLoading(true);
+    setFeedError(null);
+    setRetryCount((count) => count + 1);
+  };
+
   useEffect(() => {
     const openComposer = () => setComposerOpen(true);
     window.addEventListener('ds:create-post', openComposer);
@@ -94,15 +107,17 @@ export default function FeedPage() {
 
     const loadFeed = async () => {
       try {
-        setLoading(true);
+        if (feedPage === 0) setLoading(true);
+        else setLoadingMore(true);
         setFeedError(null);
 
         const { data, error } = await supabase
           .from('posts')
           .select('id, user_id, post_type, image_url, video_url, media_urls, caption, created_at, likes(count), comments_count:comments(count), comments(id, user_id, content, created_at, profiles:profiles(username)), profiles:profiles(id, username, full_name, avatar_url, avatar_type, avatar_emoji)')
           .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
           .limit(2, { foreignTable: 'comments' })
-          .limit(40);
+          .range(feedPage * FEED_PAGE_SIZE, (feedPage + 1) * FEED_PAGE_SIZE - 1);
 
         if (error) {
           throw error;
@@ -167,17 +182,22 @@ export default function FeedPage() {
           };
         });
 
-        setPosts(normalizedPosts);
+        setHasMorePosts(normalizedPosts.length === FEED_PAGE_SIZE);
+        setPosts((current) => feedPage === 0
+          ? normalizedPosts
+          : [...current, ...normalizedPosts.filter((post) => !current.some((existing) => existing.id === post.id))]
+        );
       } catch (error) {
         if (!isMounted) {
           return;
         }
         console.error('Feed load error:', error);
         setFeedError('مشكل فالتحميل، عاود جرب');
-        setPosts([]);
+        if (feedPage === 0) setPosts([]);
       } finally {
         if (isMounted) {
-          setLoading(false);
+          if (feedPage === 0) setLoading(false);
+          else setLoadingMore(false);
         }
       }
     };
@@ -186,7 +206,7 @@ export default function FeedPage() {
     return () => {
       isMounted = false;
     };
-  }, [retryCount, user?.id]);
+  }, [feedPage, retryCount, user?.id]);
 
   useEffect(() => {
     if (loading || !window.location.hash.startsWith('#post-')) return;
@@ -241,10 +261,20 @@ export default function FeedPage() {
               </p>
               <h1 className="text-2xl font-bold tracking-tight sm:text-[28px]">الموجز</h1>
             </div>
-            <Link to="/discover" className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-violet-300/15 bg-violet-400/[0.06] px-4 text-xs font-semibold text-violet-100/80 transition hover:border-violet-300/30 hover:bg-violet-400/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">
-              اكتشف <ArrowUpLeft className="h-4 w-4" />
-            </Link>
+            <div className="flex shrink-0 items-center gap-2">
+              <Link to="/rooms" className="grid h-10 w-10 place-items-center rounded-xl border border-violet-300/15 bg-violet-400/[0.06] text-violet-200 transition hover:border-violet-300/30 hover:bg-violet-400/10 lg:hidden" aria-label="الغرف الصوتية" title="الغرف الصوتية">
+                <Mic2 className="h-4 w-4" />
+              </Link>
+              <Link to="/jokal" className="grid h-10 w-10 place-items-center rounded-xl border border-violet-300/15 bg-violet-400/[0.06] text-violet-200 transition hover:border-violet-300/30 hover:bg-violet-400/10 lg:hidden" aria-label="الذكاء الاصطناعي Jokal" title="الذكاء الاصطناعي Jokal">
+                <Sparkles className="h-4 w-4" />
+              </Link>
+              <Link to="/discover" className="hidden h-10 shrink-0 items-center gap-2 rounded-xl border border-violet-300/15 bg-violet-400/[0.06] px-4 text-xs font-semibold text-violet-100/80 transition hover:border-violet-300/30 hover:bg-violet-400/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 sm:inline-flex">
+                اكتشف <ArrowUpLeft className="h-4 w-4" />
+              </Link>
+            </div>
           </header>
+
+          <StoriesStrip />
 
           <Card className="mb-5 overflow-hidden rounded-3xl border border-white/[0.08] bg-[linear-gradient(145deg,rgba(18,16,28,.98),rgba(12,12,18,.98))] p-4 shadow-[0_16px_44px_rgba(0,0,0,.24)] sm:p-5">
             <div className="mb-3 flex items-center justify-between gap-3 px-1">
@@ -322,7 +352,7 @@ export default function FeedPage() {
           {feedError && posts.length === 0 && !loading && (
             <Card role="alert" className="p-6 text-center">
               <p className="text-sm text-[var(--text-muted)]">{feedError}</p>
-              <Button onClick={() => { setLoading(true); setRetryCount((count) => count + 1); }} className="mt-4">إعادة المحاولة</Button>
+              <Button onClick={refreshFeed} className="mt-4">إعادة المحاولة</Button>
             </Card>
           )}
 
@@ -357,9 +387,26 @@ export default function FeedPage() {
                   post={post}
                   currentUserId={user?.id ?? null}
                   currentUsername={profile?.username ?? 'أنت'}
-                  onEngagementChanged={() => setRetryCount((count) => count + 1)}
+                  onEngagementChanged={refreshFeed}
                 />
               ))}
+              {hasMorePosts && (
+                <div className="flex flex-col items-center gap-2 pt-2">
+                  {feedError && <p role="alert" className="text-sm text-[var(--error)]">تعذر تحميل المزيد. أعد المحاولة.</p>}
+                  <Button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => {
+                      setFeedError(null);
+                      if (feedError) setRetryCount((count) => count + 1);
+                      else setFeedPage((page) => page + 1);
+                    }}
+                    className="min-w-40"
+                  >
+                    {loadingMore ? <span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> جارٍ التحميل</span> : feedError ? 'إعادة المحاولة' : 'تحميل منشورات أقدم'}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </main>
@@ -398,7 +445,7 @@ export default function FeedPage() {
       <CreatePostModal
         isOpen={composerOpen}
         onClose={() => setComposerOpen(false)}
-        onPostCreated={() => setRetryCount((count) => count + 1)}
+        onPostCreated={refreshFeed}
       />
     </div>
   );

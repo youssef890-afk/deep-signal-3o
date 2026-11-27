@@ -1,14 +1,14 @@
 import { useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 
-export function useHostHeartbeat(enabled: boolean) {
+export function useHostHeartbeat(enabled: boolean, roomId: string | null) {
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !roomId) return;
 
     const sendHeartbeat = async () => {
       if (!navigator.onLine) return;
 
-      const { error } = await supabase.rpc('host_heartbeat');
+      const { error } = await supabase.rpc('host_heartbeat', { p_room_id: roomId });
       if (error) console.error('Host heartbeat failed:', error);
     };
 
@@ -21,21 +21,5 @@ export function useHostHeartbeat(enabled: boolean) {
       window.clearInterval(interval);
       window.removeEventListener('online', handleOnline);
     };
-  }, [enabled]);
-}
-
-export function useStaleRoomSweeper(enabled: boolean) {
-  useEffect(() => {
-    if (!enabled) return;
-
-    const closeStaleRooms = async () => {
-      const { error } = await supabase.rpc('close_stale_rooms');
-      if (error) console.error('Stale room cleanup failed:', error);
-    };
-
-    void closeStaleRooms();
-    const interval = window.setInterval(() => void closeStaleRooms(), 20_000);
-
-    return () => window.clearInterval(interval);
-  }, [enabled]);
+  }, [enabled, roomId]);
 }

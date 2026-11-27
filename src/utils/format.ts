@@ -36,7 +36,14 @@ export function getInitials(name: string): string {
   return name.slice(0, 2).toUpperCase();
 }
 
-export function formatDisplayId(displayId: number | null | undefined): string {
-  if (typeof displayId !== 'number' || !Number.isInteger(displayId) || displayId < 1) return '';
+export function formatDisplayId(displayId: number | string | null | undefined): string {
+  if (typeof displayId === 'string') {
+    const normalized = displayId.trim();
+    const prefixed = /^DS-(\d+)#?$/i.exec(normalized);
+    if (prefixed) return `DS-${prefixed[1].padStart(4, '0')}#`;
+    if (!/^\d+$/.test(normalized)) return '';
+    displayId = Number(normalized);
+  }
+  if (typeof displayId !== 'number' || !Number.isSafeInteger(displayId) || displayId < 1) return '';
   return `DS-${String(displayId).padStart(4, '0')}#`;
 }
