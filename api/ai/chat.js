@@ -1,4 +1,6 @@
 import { authorizeAiRequest } from '../_lib/ai-auth.js';
+import { isLiteDeployment } from '../_lib/app-flavor.js';
+import { applyApiCors } from '../_lib/cors.js';
 
 const MAX_MESSAGE_LENGTH = 4000;
 const MAX_HISTORY_MESSAGES = 10;
@@ -138,6 +140,15 @@ async function relayProviderStream(provider, upstream, res) {
 }
 
 export default async function handler(req, res) {
+  const originAllowed = applyApiCors(req, res);
+  if (req.method === 'OPTIONS') {
+    return originAllowed ? res.status(204).end() : sendError(res, 403, 'ORIGIN_NOT_ALLOWED', 'Request origin is not allowed.');
+  }
+
+  if (isLiteDeployment()) {
+    return sendError(res, 404, 'FEATURE_UNAVAILABLE', 'This feature is not available in Deep-Signal Lite.');
+  }
+
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return sendError(res, 405, 'METHOD_NOT_ALLOWED', 'Only POST is supported.');

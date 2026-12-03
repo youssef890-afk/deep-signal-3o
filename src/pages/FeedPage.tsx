@@ -9,6 +9,7 @@ import StoriesStrip from '@/components/StoriesStrip';
 import Avatar from '@/components/Avatar';
 import { Button, Card } from '@/components/ui';
 import { useOnlinePresenceProfiles, useOnlineUsers, type PresenceProfile } from '@/hooks/useOnlinePresence';
+import { appFeatures } from '@/lib/appFeatures';
 
 function PresencePerson({ profile, online, status, dimmed = false }: {
   profile: PresenceProfile;
@@ -265,9 +266,11 @@ export default function FeedPage() {
               <Link to="/rooms" className="grid h-10 w-10 place-items-center rounded-xl border border-violet-300/15 bg-violet-400/[0.06] text-violet-200 transition hover:border-violet-300/30 hover:bg-violet-400/10 lg:hidden" aria-label="الغرف الصوتية" title="الغرف الصوتية">
                 <Mic2 className="h-4 w-4" />
               </Link>
-              <Link to="/jokal" className="grid h-10 w-10 place-items-center rounded-xl border border-violet-300/15 bg-violet-400/[0.06] text-violet-200 transition hover:border-violet-300/30 hover:bg-violet-400/10 lg:hidden" aria-label="الذكاء الاصطناعي Jokal" title="الذكاء الاصطناعي Jokal">
-                <Sparkles className="h-4 w-4" />
-              </Link>
+              {appFeatures.jokalAI && (
+                <Link to="/jokal" className="grid h-10 w-10 place-items-center rounded-xl border border-violet-300/15 bg-violet-400/[0.06] text-violet-200 transition hover:border-violet-300/30 hover:bg-violet-400/10 lg:hidden" aria-label="الذكاء الاصطناعي Jokal" title="الذكاء الاصطناعي Jokal">
+                  <Sparkles className="h-4 w-4" />
+                </Link>
+              )}
               <Link to="/discover" className="hidden h-10 shrink-0 items-center gap-2 rounded-xl border border-violet-300/15 bg-violet-400/[0.06] px-4 text-xs font-semibold text-violet-100/80 transition hover:border-violet-300/30 hover:bg-violet-400/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 sm:inline-flex">
                 اكتشف <ArrowUpLeft className="h-4 w-4" />
               </Link>
@@ -435,7 +438,7 @@ export default function FeedPage() {
               <h2 className="mb-3 text-sm font-bold">اختصارات</h2>
               <nav className="space-y-1">
                 <Link to="/rooms" className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-xs text-[var(--text)]/70 transition duration-200 hover:bg-white/[0.06] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><Mic2 className="h-4 w-4 text-[var(--accent)]" />الغرف الصوتية</Link>
-                <Link to="/jokal" className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-xs text-[var(--text)]/70 transition duration-200 hover:bg-white/[0.06] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><Sparkles className="h-4 w-4 text-[var(--accent)]" />مساعد Signal</Link>
+                {appFeatures.jokalAI && <Link to="/jokal" className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-xs text-[var(--text)]/70 transition duration-200 hover:bg-white/[0.06] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><Sparkles className="h-4 w-4 text-[var(--accent)]" />مساعد Signal</Link>}
               </nav>
             </Card>
           </div>

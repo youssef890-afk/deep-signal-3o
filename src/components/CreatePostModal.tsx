@@ -19,6 +19,7 @@ import { useAuth } from '@/context/AuthContext';
 import SmartPostAssistant from '@/components/SmartPostAssistant';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
 import { directionForLanguage, getStoredLanguage, translate } from '@/lib/i18n';
+import { appFeatures } from '@/lib/appFeatures';
 
 type ContentType = 'none' | 'text' | 'image' | 'video' | 'audio';
 
@@ -705,7 +706,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               "
             />
 
-            <SmartPostAssistant text={content} onApply={setContent} />
+            {appFeatures.creatorTools && <SmartPostAssistant text={content} onApply={setContent} />}
 
             <div className="flex justify-between text-[11px] text-neutral-500">
               <span>
@@ -1071,7 +1072,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               "
             />
 
-            <SmartPostAssistant text={content} onApply={setContent} />
+            {appFeatures.creatorTools && <SmartPostAssistant text={content} onApply={setContent} />}
 
             {/* VIDEO PREVIEW */}
             {previewUrls[0] && (

@@ -6,6 +6,7 @@ const IMAGE_ACTION = 'generate-image';
 
 const MAX_TEXT_CHARS = 8000;
 const MAX_IMAGE_PROMPT_CHARS = 600;
+const PROVIDER_TIMEOUT_MS = numEnv('AI_PROVIDER_TIMEOUT_MS', 60000);
 const TONES = ['playful', 'professional', 'energetic'] as const;
 
 /*
@@ -41,14 +42,32 @@ function originHeaders(request: Request): Record<string, string> {
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);
+  const allowedOrigins = new Set([
+    'http://localhost',
+    'https://localhost',
+    'capacitor://localhost',
+    ...configured,
+  ]);
 
   const headers: Record<string, string> = {
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     Vary: 'Origin',
   };
-  if (configured.includes(requestOrigin)) headers['Access-Control-Allow-Origin'] = requestOrigin;
+  if (allowedOrigins.has(requestOrigin)) headers['Access-Control-Allow-Origin'] = requestOrigin;
   return headers;
+}
+
+async function providerJson(url: string, init: RequestInit) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    const data = await response.json().catch(() => null);
+    return { response, data };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function json(body: unknown, status: number, headers: Record<string, string>) {
@@ -185,20 +204,27 @@ Deno.serve(async (request) => {
   };
 
   if (kind === 'image') {
-    const imageResponse = await fetch('https://api.openai.com/v1/images/generations', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: MODELS.image, prompt: text, size: '1024x1024', quality: 'low', n: 1 }),
-    });
-    const imageData = await imageResponse.json().catch(() => null);
-    if (!imageResponse.ok || !imageData?.data?.[0]?.b64_json) {
-      // Provider error details stay server-side; the client gets a generic message.
-      console.error('AI image request failed:', imageResponse.status, imageData?.error?.message);
+    try {
+      const { response: imageResponse, data: imageData } = await providerJson(
+        'https://api.openai.com/v1/images/generations',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: MODELS.image, prompt: text, size: '1024x1024', quality: 'low', n: 1 }),
+        },
+      );
+      if (!imageResponse.ok || typeof imageData?.data?.[0]?.b64_json !== 'string') {
+        console.error('AI image request failed:', { status: imageResponse.status });
+        await finalize(0, 0, 'failed');
+        return json({ error: 'Image generation failed' }, 502, headers);
+      }
+      await finalize(0, 1, 'succeeded');
+      return json({ imageBase64: imageData.data[0].b64_json }, 200, headers);
+    } catch (error) {
+      console.error('AI image request failed:', error instanceof Error ? error.message : 'Unknown provider error');
       await finalize(0, 0, 'failed');
       return json({ error: 'Image generation failed' }, 502, headers);
     }
-    await finalize(0, 1, 'succeeded');
-    return json({ imageBase64: imageData.data[0].b64_json }, 200, headers);
   }
 
   const textAction = action as TextAction;
@@ -207,20 +233,28 @@ Deno.serve(async (request) => {
     : systemPrompts[textAction];
 
   try {
-    const aiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: MODELS.text,
-        messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: text }],
-        max_tokens: textAction === 'summarize' ? 180 : 500,
-        temperature: 0.4,
-      }),
-    });
-
-    const data = await aiResponse.json().catch(() => null);
+    const { response: aiResponse, data } = await providerJson(
+      'https://api.openai.com/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: MODELS.text,
+          messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: text }],
+          max_tokens: textAction === 'summarize' ? 180 : 500,
+          temperature: 0.4,
+        }),
+      },
+    );
     if (!aiResponse.ok) {
       console.error('AI text request failed:', aiResponse.status, data?.error?.message);
+      await finalize(0, 0, 'failed');
+      return json({ error: 'AI request failed' }, 502, headers);
+    }
+
+    const result = data?.choices?.[0]?.message?.content;
+    if (typeof result !== 'string' || !result.trim()) {
+      console.error('AI text provider returned an empty response.');
       await finalize(0, 0, 'failed');
       return json({ error: 'AI request failed' }, 502, headers);
     }
@@ -230,7 +264,7 @@ Deno.serve(async (request) => {
       Number(data?.usage?.completion_tokens ?? 0),
       'succeeded',
     );
-    return json({ result: data?.choices?.[0]?.message?.content?.trim() ?? '' }, 200, headers);
+    return json({ result: result.trim() }, 200, headers);
   } catch (error) {
     console.error('ai-assistant crashed:', error instanceof Error ? error.message : error);
     await finalize(0, 0, 'failed');

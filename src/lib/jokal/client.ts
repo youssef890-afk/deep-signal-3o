@@ -2,11 +2,8 @@ import {
   JOKAL_LIMITS,
   type JokalChatResponse,
 } from '@/lib/jokal/types';
-import { Capacitor } from '@capacitor/core';
 import { supabase } from '@/lib/supabase';
-
-const PUBLIC_AI_API_ORIGIN = import.meta.env.VITE_PUBLIC_API_ORIGIN?.trim()
-  || 'https://youssef-app.vercel.app';
+import { publicApiUrl } from '@/lib/publicApiUrl';
 
 export interface JokalImagePayload {
   mimeType: string;
@@ -24,6 +21,54 @@ export interface SendIdeaInput {
 export interface JokalSendResult extends JokalChatResponse {
   errorCode?: string;
   image?: JokalImagePayload;
+}
+
+export interface MessengerAssistantMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export async function sendMessengerAssistantMessage(
+  message: string,
+  history: MessengerAssistantMessage[] = [],
+): Promise<string> {
+  const trimmed = message.trim();
+  if (!trimmed || trimmed.length > JOKAL_LIMITS.maxIdeaChars) {
+    throw new Error('INVALID_REQUEST');
+  }
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (sessionError || !accessToken) throw new Error('AUTH_REQUIRED');
+
+  const response = await fetch(publicApiUrl('/api/chat'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      message: trimmed,
+      history: history.slice(-9),
+      mode: 'messenger',
+    }),
+  });
+
+  let data: { response?: unknown; reply?: unknown; error?: unknown; code?: unknown } = {};
+  try {
+    data = await response.json() as typeof data;
+  } catch {
+    console.error('Messenger assistant API returned an unreadable response:', { status: response.status });
+  }
+  if (!response.ok) {
+    const code = typeof data.code === 'string' ? data.code : 'REQUEST_FAILED';
+    console.error('Messenger assistant request failed:', { status: response.status, code });
+    throw new Error(code);
+  }
+  const reply = typeof data.response === 'string' ? data.response : data.reply;
+  if (typeof reply !== 'string' || !reply.trim()) {
+    throw new Error('EMPTY_RESPONSE');
+  }
+  return reply.trim();
 }
 
 const EMPTY_RESULT = {
@@ -90,10 +135,7 @@ export async function sendJokalMessage({
       return failedResult(conversationId, 'سجّل الدخول لاستخدام المساعد.', 'AUTH_REQUIRED');
     }
 
-    const apiUrl = Capacitor.isNativePlatform()
-      ? new URL('/api/chat', PUBLIC_AI_API_ORIGIN).toString()
-      : '/api/chat';
-    const response = await fetch(apiUrl, {
+    const response = await fetch(publicApiUrl('/api/chat'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -150,6 +192,46 @@ export async function sendJokalMessage({
     };
   } catch (error) {
     console.error('AI chat API request failed:', error instanceof Error ? error.message : 'Unknown request error');
-    return failedResult(conversationId, 'تعذّر الاتصال بالمساعد الآن. حاول مرة أخرى.');
+    const errorCode = error instanceof Error && error.message === 'API_ORIGIN_NOT_CONFIGURED'
+      ? 'API_ORIGIN_NOT_CONFIGURED'
+      : 'REQUEST_FAILED';
+    return failedResult(conversationId, 'تعذّر الاتصال بالمساعد الآن. حاول مرة أخرى.', errorCode);
   }
+}
+
+export async function generateJokalSpeech(text: string, voice: 'female' | 'male' = 'female'): Promise<Blob> {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (sessionError || !accessToken) {
+    throw new Error('Sign in is required to generate speech.');
+  }
+
+  const response = await fetch(publicApiUrl('/api/ai/speech'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ text, voice }),
+  });
+
+  if (!response.ok) {
+    let code = 'SPEECH_REQUEST_FAILED';
+    try {
+      const body = await response.json() as { code?: unknown };
+      if (typeof body.code === 'string') code = body.code;
+    } catch {
+      // The response may be an upstream error page rather than JSON.
+    }
+    throw new Error(`Speech request failed (${code}).`);
+  }
+
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim();
+  if (contentType !== 'audio/wav') {
+    throw new Error('Speech service returned an unsupported audio type.');
+  }
+
+  const audio = await response.blob();
+  if (!audio.size) throw new Error('Speech service returned an empty audio file.');
+  return audio;
 }

@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { applyApiCors } from './_lib/cors.js';
 
 const MAX_MESSAGE_LENGTH = 4000;
 const MAX_HISTORY_MESSAGES = 9;
@@ -17,6 +18,12 @@ Be friendly, concise, and helpful. Reply in Moroccan Darija by default.
 If the user writes in French, English, or Modern Standard Arabic, reply in that language.
 Help users understand and use Deep-Signal features. Do not claim to perform actions on their account.`;
 
+const MESSENGER_SYSTEM_PROMPT = `You are the Deep Signal Messenger assistant.
+Help the user understand and use Messenger features, including chats, search, favorites, unread messages, blocked contacts, calls, groups, stories, and privacy.
+Explain workflows clearly and never claim to send messages, change settings, manage contacts, or perform account actions.
+Never ask for passwords, verification codes, phone numbers, or API keys.
+Be concise and reply in Moroccan Darija by default. If the user writes in French, English, or Modern Standard Arabic, reply in that language.`;
+
 const IMAGE_PROMPT = `${SYSTEM_PROMPT}
 The user is asking you to create an image from their description. Create a suitable image and, if possible, briefly describe the result in the user's language.`;
 
@@ -24,46 +31,18 @@ function sendError(res, status, code, error) {
   return res.status(status).json({ error, code });
 }
 
-function applyCors(req, res) {
-  const origin = req.headers.origin;
-  const configuredOrigins = (process.env.JOKAL_CORS_ORIGINS || '')
-    .split(',')
-    .map((value) => value.trim())
-    .filter(Boolean);
-  const allowedOrigins = new Set([
-    'https://localhost',
-    'http://localhost',
-    'capacitor://localhost',
-    ...configuredOrigins,
-  ]);
-
-  res.setHeader('Vary', 'Origin');
-  if (origin && allowedOrigins.has(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-    res.setHeader('Access-Control-Max-Age', '86400');
-    return true;
-  }
-  return false;
+function getProviderError(body, apiKey) {
+  const message = typeof body?.error?.message === 'string'
+    ? body.error.message
+    : 'Provider returned an error without a message.';
+  return message.replaceAll(apiKey, '[REDACTED]').slice(0, 500);
 }
 
-function getProviderError(response, apiKey) {
-  return response.json()
-    .then((body) => {
-      const message = typeof body?.error?.message === 'string'
-        ? body.error.message
-        : 'Provider returned an error without a message.';
-      return message.replaceAll(apiKey, '[REDACTED]').slice(0, 500);
-    })
-    .catch(() => 'Provider returned a non-JSON error response.');
-}
-
-async function callProvider(model, payload, apiKey) {
+export async function callProvider(model, payload, apiKey, timeoutMs = PROVIDER_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(
+    const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
       {
         method: 'POST',
@@ -75,6 +54,13 @@ async function callProvider(model, payload, apiKey) {
         signal: controller.signal,
       },
     );
+    let body = null;
+    try {
+      body = await response.json();
+    } catch (error) {
+      if (controller.signal.aborted || response.ok) throw error;
+    }
+    return { response, body };
   } finally {
     clearTimeout(timeout);
   }
@@ -129,7 +115,7 @@ function providerParts(data) {
 }
 
 export default async function handler(req, res) {
-  const originAllowed = applyCors(req, res);
+  const originAllowed = applyApiCors(req, res);
   if (req.method === 'OPTIONS') {
     return originAllowed ? res.status(204).end() : sendError(res, 403, 'ORIGIN_NOT_ALLOWED', 'الطلب غير مسموح.');
   }
@@ -170,13 +156,13 @@ export default async function handler(req, res) {
     mode = 'signal',
   } = req.body ?? {};
 
-  if (mode !== 'signal' && mode !== 'image') {
+  if (mode !== 'signal' && mode !== 'image' && mode !== 'messenger') {
     return sendError(res, 400, 'INVALID_REQUEST', 'نوع الطلب غير مدعوم.');
   }
   if (typeof message !== 'string' || !message.trim() || message.length > MAX_MESSAGE_LENGTH) {
     return sendError(res, 400, 'INVALID_REQUEST', `أرسل وصفاً أو سؤالاً لا يتجاوز ${MAX_MESSAGE_LENGTH} حرف.`);
   }
-  if (mode === 'image' && image !== undefined) {
+  if (mode !== 'signal' && image !== undefined) {
     return sendError(res, 400, 'INVALID_REQUEST', 'لا يمكن إرفاق صورة عند طلب توليد صورة.');
   }
   if (image !== undefined && !validImage(image)) {
@@ -191,7 +177,7 @@ export default async function handler(req, res) {
     );
   }
 
-  const contents = mode === 'signal' ? textContents(history) : [];
+  const contents = mode !== 'image' ? textContents(history) : [];
   if (!contents) {
     return sendError(res, 400, 'INVALID_HISTORY', 'تعذّر استخدام سياق المحادثة. ابدأ رسالة جديدة وحاول مرة أخرى.');
   }
@@ -232,10 +218,14 @@ export default async function handler(req, res) {
       return sendError(res, 503, 'QUOTA_UNAVAILABLE', 'تعذّر التحقق من حد الاستخدام الآن. حاول مرة أخرى.');
     }
     if (quotaAllowed !== true) {
-      const code = mode === 'image' ? 'DAILY_IMAGE_LIMIT' : 'DAILY_CHAT_LIMIT';
+      const code = mode === 'image'
+        ? 'DAILY_IMAGE_LIMIT'
+        : mode === 'messenger' ? 'DAILY_MESSENGER_LIMIT' : 'DAILY_CHAT_LIMIT';
       const error = mode === 'image'
         ? 'وصلت إلى حد توليد الصور اليومي. حاول مجدداً غداً.'
-        : 'وصلت إلى حد المحادثات اليومي. حاول مجدداً غداً.';
+        : mode === 'messenger'
+          ? 'وصلت إلى حد مساعد Messenger اليومي. حاول مجدداً غداً.'
+          : 'وصلت إلى حد المحادثات اليومي. حاول مجدداً غداً.';
       return sendError(res, 429, code, error);
     }
   } catch {
@@ -245,7 +235,7 @@ export default async function handler(req, res) {
 
   const payload = {
     systemInstruction: {
-      parts: [{ text: mode === 'image' ? IMAGE_PROMPT : SYSTEM_PROMPT }],
+      parts: [{ text: mode === 'image' ? IMAGE_PROMPT : mode === 'messenger' ? MESSENGER_SYSTEM_PROMPT : SYSTEM_PROMPT }],
     },
     contents,
     generationConfig: mode === 'image'
@@ -258,11 +248,14 @@ export default async function handler(req, res) {
 
   try {
     let providerResponse;
+    let providerBody;
     for (const [index, model] of models.entries()) {
-      providerResponse = await callProvider(model, payload, apiKey);
+      const providerResult = await callProvider(model, payload, apiKey);
+      providerResponse = providerResult.response;
+      providerBody = providerResult.body;
       if (providerResponse.ok) break;
 
-      const providerError = await getProviderError(providerResponse, apiKey);
+      const providerError = getProviderError(providerBody, apiKey);
       const canFallback = mode === 'signal'
         && index < models.length - 1
         && [404, 429, 503].includes(providerResponse.status);
@@ -284,8 +277,7 @@ export default async function handler(req, res) {
       );
     }
 
-    const data = await providerResponse.json();
-    const parts = providerParts(data);
+    const parts = providerParts(providerBody);
     if (!parts) {
       return sendError(res, 422, 'CONTENT_BLOCKED', 'عذراً، لا أستطيع المساعدة في هذا الطلب. جرّب وصفاً آخر مناسباً.');
     }

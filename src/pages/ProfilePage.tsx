@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import SafetyActions from '@/components/SafetyActions';
 import Handle from '@/components/Handle';
 import { supabase } from '@/lib/supabase';
 import { generateAiImage } from '@/lib/aiAssistant';
+import { appFeatures } from '@/lib/appFeatures';
 import { formatDisplayId } from '@/utils/format';
 import { getStoredLanguage, translate, type TranslationKey } from '@/lib/i18n';
 
@@ -98,6 +99,7 @@ export default function ProfilePage() {
   const { session } = useAuth();
   const user = session?.user ?? null;
   const navigate = useNavigate();
+  const location = useLocation();
 
   const routeIdentifier = userId?.trim().replace(/^@/, '') || user?.id;
 
@@ -693,15 +695,17 @@ export default function ProfilePage() {
           <span className="relative text-[10px] font-medium text-white/65">غلاف الملف الشخصي</span>
           {isOwnProfile && (
             <div className="mr-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                onClick={() => void handleGenerateProfileImage()}
-                disabled={generatingImage !== null || uploadingCover}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-black/45 px-2.5 py-1.5 text-[10px] font-medium text-white transition hover:bg-black/65 disabled:opacity-50"
-              >
-                {generatingImage === 'cover' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <WandSparkles className="h-3.5 w-3.5" />}
-                توليد غلاف
-              </button>
+              {appFeatures.creatorTools && (
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateProfileImage()}
+                  disabled={generatingImage !== null || uploadingCover}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-black/45 px-2.5 py-1.5 text-[10px] font-medium text-white transition hover:bg-black/65 disabled:opacity-50"
+                >
+                  {generatingImage === 'cover' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <WandSparkles className="h-3.5 w-3.5" />}
+                  توليد غلاف
+                </button>
+              )}
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-black/45 px-2.5 py-1.5 text-[10px] font-medium text-white transition hover:bg-black/65">
                 {uploadingCover ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
                 رفع صورة
@@ -1075,7 +1079,8 @@ export default function ProfilePage() {
               <button
                 onClick={() =>
                   navigate(
-                    `/chat/${targetUserId}`
+                    `/chat/${targetUserId}`,
+                    { state: { messengerReturnTo: `${location.pathname}${location.search}` } }
                   )
                 }
                 className="

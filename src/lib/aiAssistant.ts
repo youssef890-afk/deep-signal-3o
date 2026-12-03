@@ -1,9 +1,17 @@
 import { supabase } from '@/lib/supabase';
+import { appFeatures } from '@/lib/appFeatures';
 
 export type PostAiAction = 'proofread' | 'hashtags' | 'tone' | 'summarize';
 export type PostTone = 'playful' | 'professional' | 'energetic';
 
+function requireCreatorTools() {
+  if (!appFeatures.creatorTools) {
+    throw new Error('Creator tools are not available in Deep-Signal Lite.');
+  }
+}
+
 export async function requestPostAi(action: PostAiAction, text: string, tone?: PostTone) {
+  requireCreatorTools();
   const { data, error } = await supabase.functions.invoke('ai-assistant', {
     body: { action, text, tone },
   });
@@ -16,6 +24,7 @@ export async function requestPostAi(action: PostAiAction, text: string, tone?: P
 }
 
 export async function generateAiImage(prompt: string) {
+  requireCreatorTools();
   const { data, error } = await supabase.functions.invoke('ai-assistant', {
     body: { action: 'generate-image', text: prompt },
   });

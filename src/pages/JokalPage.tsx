@@ -1,15 +1,30 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUp, Check, ChevronDown, Download, History, Loader2, Paperclip, Plus, Sparkles, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Download, History, Loader2, Paperclip, Plus, Sparkles, Volume2, X } from 'lucide-react';
 import AuthRobot from '@/components/AuthRobot';
 import { useAuth } from '@/context/AuthContext';
 import { directionForLanguage, getStoredLanguage, LANGUAGE_CHANGE_EVENT, translate, type Language, type TranslationKey } from '@/lib/i18n';
-import { sendJokalMessage, type JokalImagePayload } from '@/lib/jokal/client';
+import { appFeatures } from '@/lib/appFeatures';
+import { generateJokalSpeech, sendJokalMessage, type JokalImagePayload } from '@/lib/jokal/client';
+import { classifyJokalPersistenceError } from '@/lib/jokal/persistenceErrors';
 import { JOKAL_LIMITS, type JokalProposal, type JokalStage } from '@/lib/jokal/types';
 import { supabase } from '@/lib/supabase';
 import { compressImage } from '@/utils/compressImage';
 
-type ChatMessage = { role: 'user' | 'assistant'; content: string; image?: JokalImagePayload };
+type ChatMedia = {
+  localId?: string;
+  type: 'image' | 'audio';
+  mimeType: string;
+  data?: string;
+  blob?: Blob;
+  url?: string;
+};
+type ChatMessage = {
+  role: 'user' | 'assistant';
+  content: string;
+  messageId?: string;
+  media?: ChatMedia[];
+};
 type SavedConversation = { id: string; title: string | null; stage: string; updated_at: string };
 type AiMessageKey = Parameters<typeof translate>[1];
 type AssistantMode = 'signal' | 'image';
@@ -28,6 +43,7 @@ const API_ERROR_TRANSLATIONS: Record<string, AiMessageKey> = {
   IMAGE_GENERATION_FAILED: 'imageGenerationFailed',
   CONTENT_BLOCKED: 'assistantContentBlocked',
   QUOTA_UNAVAILABLE: 'assistantQuotaUnavailable',
+  API_ORIGIN_NOT_CONFIGURED: 'assistantBackendNotConfigured',
 };
 
 function readImageAsBase64(file: File): Promise<string> {
@@ -57,6 +73,18 @@ function localizedAssistantError(code: string | undefined, t: (key: AiMessageKey
 
 function imageExtension(mimeType: string) {
   return mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+}
+
+function mediaExtension(media: ChatMedia) {
+  if (media.type === 'audio') return media.mimeType === 'audio/wav' ? 'wav' : 'mp3';
+  return imageExtension(media.mimeType);
+}
+
+function mediaBlob(media: ChatMedia) {
+  if (media.blob) return media.blob;
+  if (!media.data) throw new Error('Jokal media has no uploadable data.');
+  const bytes = Uint8Array.from(atob(media.data), (character) => character.charCodeAt(0));
+  return new Blob([bytes], { type: media.mimeType });
 }
 
 const STAGES: { stage: JokalStage; translation: TranslationKey }[] = [
@@ -154,6 +182,7 @@ export default function JokalPage() {
   const [mode, setMode] = useState<AssistantMode>('signal');
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [speechVoice, setSpeechVoice] = useState<'female' | 'male'>('female');
   const [sending, setSending] = useState(false);
   const [coolingDown, setCoolingDown] = useState(false);
   const [error, setError] = useState('');
@@ -161,8 +190,11 @@ export default function JokalPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
+  const [mediaStorageWarning, setMediaStorageWarning] = useState(false);
   const [savedConversations, setSavedConversations] = useState<SavedConversation[]>([]);
   const [openingConversationId, setOpeningConversationId] = useState<string | null>(null);
+  const [speechMessageId, setSpeechMessageId] = useState<string | null>(null);
+  const objectUrlsRef = useRef(new Set<string>());
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -220,6 +252,11 @@ export default function JokalPage() {
     return () => URL.revokeObjectURL(imagePreviewUrl);
   }, [imagePreviewUrl]);
 
+  useEffect(() => () => {
+    objectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    objectUrlsRef.current.clear();
+  }, []);
+
   useEffect(() => {
     transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: reduceMotion ? 'auto' : 'smooth' });
   }, [messages, sending, reduceMotion]);
@@ -265,6 +302,7 @@ export default function JokalPage() {
     if (!user || openingConversationId) return;
     setOpeningConversationId(conversation.id);
     setHistoryError('');
+    setMediaStorageWarning(false);
     try {
       const { data, error: queryError } = await supabase
         .from('jokal_messages')
@@ -275,11 +313,51 @@ export default function JokalPage() {
         .limit(200);
       if (queryError) throw queryError;
 
-      const restoredMessages = (data ?? [])
+      const messageRows = (data ?? [])
         .slice()
         .reverse()
-        .filter((item) => item.role === 'user' || item.role === 'assistant')
-        .map((item) => ({ role: item.role as ChatMessage['role'], content: item.content }));
+        .filter((item) => item.role === 'user' || item.role === 'assistant');
+      const messageIds = messageRows.map((item) => item.id);
+      const mediaByMessage = new Map<string, ChatMedia[]>();
+
+      if (messageIds.length > 0) {
+        const { data: mediaRows, error: mediaError } = await supabase
+          .from('jokal_message_media')
+          .select('message_id, media_type, mime_type, storage_path')
+          .in('message_id', messageIds);
+        if (mediaError && classifyJokalPersistenceError(mediaError) !== 'media-schema') throw mediaError;
+        if (mediaError) setMediaStorageWarning(true);
+
+        const storedMedia = mediaRows ?? [];
+        if (!mediaError) setMediaStorageWarning(false);
+        if (storedMedia.length > 0) {
+          const paths = storedMedia.map((media) => media.storage_path);
+          const { data: signedUrls, error: signedUrlError } = await supabase
+            .storage
+            .from('jokal-media')
+            .createSignedUrls(paths, 60 * 60);
+          if (signedUrlError) throw signedUrlError;
+
+          storedMedia.forEach((media, index) => {
+            const url = signedUrls?.[index]?.signedUrl;
+            if (!url) throw new Error('Jokal media URL could not be created.');
+            const type = media.media_type === 'image' || media.media_type === 'audio'
+              ? media.media_type
+              : null;
+            if (!type) throw new Error('Saved Jokal media has an unsupported type.');
+            const messageMedia = mediaByMessage.get(media.message_id) ?? [];
+            messageMedia.push({ type, mimeType: media.mime_type, url });
+            mediaByMessage.set(media.message_id, messageMedia);
+          });
+        }
+      }
+
+      const restoredMessages = messageRows.map((item) => ({
+        messageId: item.id,
+        role: item.role as ChatMessage['role'],
+        content: item.content,
+        ...(mediaByMessage.has(item.id) ? { media: mediaByMessage.get(item.id) } : {}),
+      }));
       setMessages(restoredMessages);
       setConversationId(conversation.id);
       setStage(JOKAL_STAGES.includes(conversation.stage as JokalStage) ? conversation.stage as JokalStage : 'conversation');
@@ -301,7 +379,7 @@ export default function JokalPage() {
     userMessage: ChatMessage,
     assistantMessage: ChatMessage | null,
     nextStage: JokalStage,
-  ) {
+  ): Promise<ChatMessage[]> {
     if (!user) throw new Error('Authenticated user is required to save a Jokal conversation.');
     let activeConversationId = conversationId;
 
@@ -316,15 +394,28 @@ export default function JokalPage() {
       setConversationId(activeConversationId);
     }
 
-    const rows = [userMessage, ...(assistantMessage ? [assistantMessage] : [])]
+    const messagesToSave = [userMessage, ...(assistantMessage ? [assistantMessage] : [])]
       .filter((item) => item.content.trim())
-      .map((item) => ({ conversation_id: activeConversationId!, role: item.role, content: item.content }));
-    if (rows.some((item) => item.content.length > 8000)) {
+    if (messagesToSave.some((item) => item.content.length > 8000)) {
       throw new Error('Jokal transcript message exceeds the database content limit.');
     }
-    for (const row of rows) {
-      const { error: saveError } = await supabase.from('jokal_messages').insert(row);
+    const savedMessages: ChatMessage[] = [];
+    for (const item of messagesToSave) {
+      const { data: savedRow, error: saveError } = await supabase
+        .from('jokal_messages')
+        .insert({ conversation_id: activeConversationId!, role: item.role, content: item.content })
+        .select('id')
+        .single();
       if (saveError) throw saveError;
+      const savedMedia: ChatMedia[] = [];
+      for (const media of item.media ?? []) {
+        savedMedia.push(await persistMedia(savedRow.id, activeConversationId!, media));
+      }
+      savedMessages.push({
+        ...item,
+        messageId: savedRow.id,
+        ...(savedMedia.length > 0 ? { media: savedMedia } : {}),
+      });
     }
 
     const { error: updateError } = await supabase
@@ -344,6 +435,36 @@ export default function JokalPage() {
       };
       return [next, ...current.filter((item) => item.id !== activeConversationId)].slice(0, 30);
     });
+    return savedMessages;
+  }
+
+  async function persistMedia(messageId: string, activeConversationId: string, media: ChatMedia): Promise<ChatMedia> {
+    if (!user) throw new Error('Authenticated user is required to save Jokal media.');
+    const blob = mediaBlob(media);
+    const storagePath = `${user.id}/${activeConversationId}/${messageId}/${crypto.randomUUID()}.${mediaExtension(media)}`;
+    const { error: uploadError } = await supabase.storage
+      .from('jokal-media')
+      .upload(storagePath, blob, { contentType: media.mimeType, upsert: false });
+    if (uploadError) throw uploadError;
+
+    const { error: mediaRowError } = await supabase
+      .from('jokal_message_media')
+      .insert({
+        message_id: messageId,
+        owner_id: user.id,
+        media_type: media.type,
+        mime_type: media.mimeType,
+        storage_path: storagePath,
+      });
+    if (mediaRowError) {
+      const { error: cleanupError } = await supabase.storage.from('jokal-media').remove([storagePath]);
+      if (cleanupError) console.error('Unlinked Jokal media cleanup failed:', cleanupError);
+      throw mediaRowError;
+    }
+
+    const localUrl = media.url?.startsWith('blob:') ? media.url : URL.createObjectURL(blob);
+    if (!media.url?.startsWith('blob:')) objectUrlsRef.current.add(localUrl);
+    return { type: media.type, mimeType: media.mimeType, url: localUrl, localId: media.localId };
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -390,14 +511,16 @@ export default function JokalPage() {
       const userMessage: ChatMessage = {
         role: 'user',
         content: message,
-        ...(image ? { image } : {}),
+        ...(image ? { media: [{ type: 'image', mimeType: image.mimeType, data: image.data }] } : {}),
       };
       const assistantContent = result.reply || (result.image ? t('imageGenerated') : '');
       const assistantMessage: ChatMessage | null = assistantContent || result.image
         ? {
           role: 'assistant',
           content: assistantContent,
-          ...(result.image ? { image: result.image } : {}),
+          ...(result.image
+            ? { media: [{ type: 'image', mimeType: result.image.mimeType, data: result.image.data }] }
+            : {}),
         }
         : null;
       const nextMessages = [
@@ -407,10 +530,21 @@ export default function JokalPage() {
       ];
       setMessages(nextMessages);
       try {
-        await persistConversation(userMessage, assistantMessage, result.stage);
+        const savedMessages = await persistConversation(userMessage, assistantMessage, result.stage);
+        setMessages((current) => [
+          ...current.slice(0, messages.length),
+          ...savedMessages,
+          ...current.slice(messages.length + savedMessages.length),
+        ]);
       } catch (saveError) {
         console.error('Jokal response was received but its transcript could not be saved:', saveError);
-        setError(t('conversationSaveFailed'));
+        const persistenceError = classifyJokalPersistenceError(saveError);
+        if (persistenceError === 'media-schema') {
+          setMediaStorageWarning(true);
+        }
+        setError(t(persistenceError === 'conversation-schema'
+          ? 'conversationDatabaseUnavailable'
+          : 'conversationSaveFailed'));
       }
       setDraft('');
       setImageFile(null);
@@ -421,6 +555,78 @@ export default function JokalPage() {
       setError(imageFile ? t('imageCompressError') : t('friendlyAssistantError'));
     } finally {
       setSending(false);
+    }
+  }
+
+  async function handleGenerateSpeech(message: ChatMessage) {
+    if (!message.messageId || !conversationId || !user || speechMessageId) return;
+    setSpeechMessageId(message.messageId);
+    setError('');
+    let media: ChatMedia | null = null;
+    try {
+      const blob = await generateJokalSpeech(message.content, speechVoice);
+      const localUrl = URL.createObjectURL(blob);
+      objectUrlsRef.current.add(localUrl);
+      media = {
+        localId: crypto.randomUUID(),
+        type: 'audio',
+        mimeType: 'audio/wav',
+        blob,
+        url: localUrl,
+      };
+      setMessages((current) => current.map((item) => item.messageId === message.messageId
+        ? { ...item, media: [...(item.media ?? []), media!] }
+        : item));
+
+      const savedMedia = await persistMedia(message.messageId, conversationId, media);
+      setMessages((current) => current.map((item) => item.messageId === message.messageId
+        ? {
+          ...item,
+          media: (item.media ?? []).map((itemMedia) => (
+            itemMedia.localId === media?.localId ? savedMedia : itemMedia
+          )),
+        }
+        : item));
+    } catch (speechError) {
+      console.error('Jokal speech generation or storage failed:', speechError instanceof Error ? speechError.message : 'Unknown speech error');
+      if (classifyJokalPersistenceError(speechError) === 'media-schema') {
+        setMediaStorageWarning(true);
+      }
+      setError(speechError instanceof Error && speechError.message === 'API_ORIGIN_NOT_CONFIGURED'
+        ? t('assistantBackendNotConfigured')
+        : t(media ? 'conversationSaveFailed' : 'friendlyAssistantError'));
+    } finally {
+      setSpeechMessageId(null);
+    }
+  }
+
+  async function handleDownloadImage(media: ChatMedia, index: number) {
+    try {
+      let url = media.url;
+      if (!url && media.data) url = `data:${media.mimeType};base64,${media.data}`;
+      if (!url) throw new Error('Generated image is unavailable.');
+
+      let temporaryUrl: string | null = null;
+      if (!url.startsWith('blob:') && !url.startsWith('data:')) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error('Generated image could not be downloaded.');
+        temporaryUrl = URL.createObjectURL(await response.blob());
+        url = temporaryUrl;
+      }
+
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `deep-signal-image-${index + 1}.${imageExtension(media.mimeType)}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      if (temporaryUrl) {
+        const urlToRevoke = temporaryUrl;
+        window.setTimeout(() => URL.revokeObjectURL(urlToRevoke), 0);
+      }
+    } catch (downloadError) {
+      console.error('Jokal image download failed:', downloadError instanceof Error ? downloadError.message : 'Unknown download error');
+      setError(t('friendlyAssistantError'));
     }
   }
 
@@ -504,6 +710,12 @@ export default function JokalPage() {
         </section>
       )}
 
+      {mediaStorageWarning && (
+        <p role="status" className="mb-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-xs leading-5 text-white/65">
+          {t('jokalMediaMigrationRequired')}
+        </p>
+      )}
+
       {!hasConversation ? (
         <section className="flex min-h-[min(62vh,620px)] flex-col items-center justify-center py-4 text-center">
           <div className="mb-5 w-full max-w-sm">
@@ -552,25 +764,49 @@ export default function JokalPage() {
                 <div className={`max-w-[90%] rounded-2xl px-4 py-3 text-sm leading-6 sm:max-w-[82%] ${message.role === 'user' ? 'rounded-es-md bg-[var(--accent-soft)] text-white' : 'rounded-ee-md border border-[var(--border)] bg-[var(--surface)] text-white/85'}`}>
                   <p className="mb-1 text-[10px] font-medium text-white/45">{message.role === 'user' ? t('you') : t('ideaPlanner')}</p>
                   {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
-                  {message.image && (
-                    <div className="mt-2 space-y-2">
-                      <img
-                        src={`data:${message.image.mimeType};base64,${message.image.data}`}
-                        alt={message.content || t('imageGenerated')}
-                        className="max-h-80 max-w-full rounded-xl object-contain"
-                      />
-                      {message.role === 'assistant' && (
-                        <a
-                          href={`data:${message.image.mimeType};base64,${message.image.data}`}
-                          download={`deep-signal-image-${index + 1}.${imageExtension(message.image.mimeType)}`}
-                          className="inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
-                        >
-                          <Download className="h-4 w-4" />
-                          {t('downloadGeneratedImage')}
-                        </a>
+                  {message.media?.map((media, mediaIndex) => (
+                    <div key={media.localId ?? `${media.type}-${mediaIndex}`} className="mt-2 space-y-2">
+                      {media.type === 'image' && (
+                        <>
+                          <img
+                            src={media.url ?? `data:${media.mimeType};base64,${media.data}`}
+                            alt={message.content || t('imageGenerated')}
+                            className="max-h-80 max-w-full rounded-xl object-contain"
+                          />
+                          {message.role === 'assistant' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadImage(media, index)}
+                              className="inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
+                            >
+                              <Download className="h-4 w-4" />
+                              {t('downloadGeneratedImage')}
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {media.type === 'audio' && media.url && (
+                        <audio controls preload="none" src={media.url} className="max-w-full" />
                       )}
                     </div>
-                  )}
+                  ))}
+                  {appFeatures.aiVoiceGeneration
+                    && message.role === 'assistant'
+                    && message.messageId
+                    && message.content.length <= 4000
+                    && !message.media?.some((media) => media.type === 'audio') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateSpeech(message)}
+                        disabled={speechMessageId !== null || sending}
+                        className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-xs font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] disabled:opacity-45"
+                      >
+                        {speechMessageId === message.messageId
+                          ? <Loader2 className="h-4 w-4 animate-spin" />
+                          : <Volume2 className="h-4 w-4" />}
+                        {speechMessageId === message.messageId ? t('audioGenerating') : t('generateAudio')}
+                      </button>
+                    )}
                 </div>
               </div>
             ))}
@@ -604,6 +840,26 @@ export default function JokalPage() {
             {coolingDown && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {t('retry')}
           </button>
+        </div>
+      )}
+
+      {appFeatures.aiVoiceGeneration && (
+        <div className="mb-2 flex items-center justify-end gap-2">
+          <label htmlFor="jokal-speech-voice" className="text-xs text-white/55">{t('speechVoiceLabel')}</label>
+          <select
+            id="jokal-speech-voice"
+            value={speechVoice}
+            onChange={(event) => {
+              if (event.target.value === 'female' || event.target.value === 'male') {
+                setSpeechVoice(event.target.value);
+              }
+            }}
+            disabled={sending || speechMessageId !== null}
+            className="min-h-9 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-xs text-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
+          >
+            <option value="female">{t('speechVoiceFemale')}</option>
+            <option value="male">{t('speechVoiceMale')}</option>
+          </select>
         </div>
       )}
 

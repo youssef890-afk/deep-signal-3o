@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { House, MessagesSquare, Plus, Radio, Sparkles, X } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
+import { appFeatures } from '@/lib/appFeatures';
 
 const items = [
   { to: '/feed', label: 'الموجز', Icon: House, x: 160, y: 18 },
   { to: '/rooms', label: 'الغرف الصوتية', Icon: Radio, x: 132, y: 66 },
-  { to: '/jokal', label: 'الذكاء الاصطناعي', Icon: Sparkles, x: 72, y: 124 },
+  ...(appFeatures.jokalAI ? [{ to: '/jokal', label: 'الذكاء الاصطناعي', Icon: Sparkles, x: 72, y: 124 }] : []),
   { to: '/chat', label: 'الرسائل', Icon: MessagesSquare, x: 12, y: 142 },
 ];
 
@@ -42,6 +43,7 @@ export default function QuickNavigationMenu() {
             <Link
               key={to}
               to={to}
+              state={to === '/chat' ? { messengerReturnTo: `${location.pathname}${location.search}` } : undefined}
               aria-label={label}
               aria-current={location.pathname === to ? 'page' : undefined}
               tabIndex={open ? 0 : -1}

@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import { AlignLeft, Loader2 } from 'lucide-react';
 import { requestPostAi } from '@/lib/aiAssistant';
+import { appFeatures } from '@/lib/appFeatures';
 
 export default function PostSummarizer({ text }: { text: string }) {
   const [summary, setSummary] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  if (!appFeatures.creatorTools) return null;
 
   const summarize = async () => {
     if (!text.trim() || loading) return;

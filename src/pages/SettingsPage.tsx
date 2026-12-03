@@ -13,6 +13,7 @@ import { supabase } from '@/lib/supabase';
 import { Button, Input } from '@/components/ui';
 import Handle from '@/components/Handle';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
+import { appFeatures } from '@/lib/appFeatures';
 import {
   directionForLanguage, getStoredLanguage, setStoredLanguage, translate,
   type Language, type TranslationKey,
@@ -399,11 +400,13 @@ export default function SettingsPage() {
     if (activeTab === 'account') return (
       <div className="space-y-4">
         <SettingsSection title={t('accountDetails')}>
-          <SettingsRow label={t('aiPageTitle')} description={t('ideaPlanner')}>
-            <button type="button" onClick={() => navigate('/jokal')} aria-label={t('aiPageTitle')} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-ring)] px-3 py-2 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]">
-              <Sparkles className="h-4 w-4" />{t('manage')}
-            </button>
-          </SettingsRow>
+          {appFeatures.jokalAI && (
+            <SettingsRow label={t('aiPageTitle')} description={t('ideaPlanner')}>
+              <button type="button" onClick={() => navigate('/jokal')} aria-label={t('aiPageTitle')} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-ring)] px-3 py-2 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--accent-soft)]">
+                <Sparkles className="h-4 w-4" />{t('manage')}
+              </button>
+            </SettingsRow>
+          )}
           <form onSubmit={(event) => void handleSaveProfile(event)} className="space-y-4">
             <div className="flex items-center gap-4 border-b border-white/[0.07] pb-4">
               <div className="h-16 w-16 overflow-hidden rounded-full border border-white/15 bg-white/10">

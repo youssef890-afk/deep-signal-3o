@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Bell, Compass, House, Plus, Sparkles, UserRound, Users } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import Avatar from '@/components/Avatar';
+import { appFeatures } from '@/lib/appFeatures';
 
 export default function MobileNav() {
   const { profile } = useAuth();
@@ -62,11 +63,13 @@ export default function MobileNav() {
           {isExplore && <span className="absolute inset-x-[32%] top-0 h-0.5 rounded-full bg-current" />}
         </motion.button>
 
-        <motion.button type="button" onClick={() => navigate('/jokal')} whileTap={{ scale: 0.94 }} aria-label="المساعد الذكي" aria-current={isJokal ? 'page' : undefined} className={activeClass(isJokal)}>
-          <Sparkles className="h-5 w-5" aria-hidden="true" />
-          <span dir="auto" className="max-w-full truncate text-[10px] font-medium max-[380px]:text-[9px]">المساعد</span>
-          {isJokal && <span className="absolute inset-x-[32%] top-0 h-0.5 rounded-full bg-current" />}
-        </motion.button>
+        {appFeatures.jokalAI && (
+          <motion.button type="button" onClick={() => navigate('/jokal')} whileTap={{ scale: 0.94 }} aria-label="المساعد الذكي" aria-current={isJokal ? 'page' : undefined} className={activeClass(isJokal)}>
+            <Sparkles className="h-5 w-5" aria-hidden="true" />
+            <span dir="auto" className="max-w-full truncate text-[10px] font-medium max-[380px]:text-[9px]">المساعد</span>
+            {isJokal && <span className="absolute inset-x-[32%] top-0 h-0.5 rounded-full bg-current" />}
+          </motion.button>
+        )}
 
         <motion.button type="button" onClick={openComposer} whileTap={{ scale: 0.9 }} aria-label="إنشاء منشور" className="-mt-4 grid w-[64px] shrink-0 place-items-center self-start text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
           <span className="grid h-[56px] w-[56px] place-items-center rounded-full border-[5px] border-[#09090b] bg-gradient-to-br from-violet-600 via-purple-600 to-indigo-700 text-white shadow-[0_0_32px_rgba(139,92,246,.48)]">
