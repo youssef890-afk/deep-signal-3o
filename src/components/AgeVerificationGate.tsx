@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { getSignupAgeIssue } from '@/lib/ageEligibility';
+import { getMaximumBirthDate, getSignupAgeIssue } from '@/lib/ageEligibility';
 import { supabase } from '@/lib/supabase';
 
 type AgeStatus = {
@@ -21,6 +21,7 @@ export default function AgeVerificationGate({ children }: { children: ReactNode 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const maximumBirthDate = getMaximumBirthDate();
 
   const loadStatus = useCallback(async () => {
     if (!user) {
@@ -42,8 +43,8 @@ export default function AgeVerificationGate({ children }: { children: ReactNode 
       setLoading(false);
       return;
     }
-    setVerified(data.verified === true);
-    setBlocked(data.blocked === true);
+    setVerified(data.verified === true && data.age_band === 'adult');
+    setBlocked(data.blocked === true || data.age_band === 'minor');
     setLoading(false);
   }, [user]);
 
@@ -56,7 +57,7 @@ export default function AgeVerificationGate({ children }: { children: ReactNode 
     const ageIssue = getSignupAgeIssue(birthDate);
     if (ageIssue) {
       setError(ageIssue === 'underage'
-        ? 'يجب أن يكون عمرك 13 سنة على الأقل لاستخدام المنصة.'
+        ? 'عذراً، يجب أن يكون عمرك 18 عاماً على الأقل لاستخدام المنصة'
         : 'أدخل تاريخ ميلاد صحيحاً.');
       return;
     }
@@ -75,9 +76,30 @@ export default function AgeVerificationGate({ children }: { children: ReactNode 
       setBlocked(false);
     } catch (verificationError) {
       console.error('Age verification failed:', verificationError);
-      setError(verificationError instanceof Error && verificationError.message.includes('13')
-        ? verificationError.message
-        : 'تعذر التحقق من العمر. تحقق من التاريخ وحاول مرة أخرى.');
+      const errorContext = typeof verificationError === 'object' && verificationError !== null
+        && 'context' in verificationError
+        ? verificationError.context
+        : null;
+      if (errorContext instanceof Response) {
+        let responseBody: unknown = null;
+        try {
+          responseBody = await errorContext.clone().json();
+        } catch (responseError) {
+          console.error('Age verification error response could not be read:', responseError);
+        }
+        if (isAgeStatus(responseBody) && responseBody.blocked === true) {
+          setBlocked(true);
+          setError('عذراً، يجب أن يكون عمرك 18 عاماً على الأقل لاستخدام المنصة');
+        } else if (errorContext.status === 400) {
+          setError('أدخل تاريخ ميلاد صحيحاً.');
+        } else if (errorContext.status === 401) {
+          setError('انتهت جلسة الدخول. سجّل الدخول مجدداً ثم حاول مرة أخرى.');
+        } else {
+          setError('تعذر التحقق من العمر حالياً. تحقق من اتصالك وحاول مرة أخرى.');
+        }
+      } else {
+        setError('تعذر التحقق من العمر حالياً. تحقق من اتصالك وحاول مرة أخرى.');
+      }
     } finally {
       setSaving(false);
     }
@@ -93,11 +115,12 @@ export default function AgeVerificationGate({ children }: { children: ReactNode 
       <section className="w-full max-w-md rounded-3xl border border-white/10 bg-[var(--surface)] p-6 text-center">
         <h1 className="text-xl font-bold">{blocked ? 'تعذر إكمال التسجيل' : 'تأكيد العمر'}</h1>
         <p className="mt-3 text-sm leading-6 text-[var(--text)]/65">
-          {blocked ? 'لا يمكن استخدام المنصة قبل بلوغ 13 سنة.' : 'أدخل تاريخ ميلادك للمتابعة. لا نعرض تاريخ الميلاد في ملفك الشخصي.'}
+          {blocked ? 'عذراً، يجب أن يكون عمرك 18 عاماً على الأقل لاستخدام المنصة' : 'أدخل تاريخ ميلادك للمتابعة. لا نعرض تاريخ الميلاد في ملفك الشخصي.'}
         </p>
         {!blocked && (
           <form onSubmit={(event) => void verifyAge(event)} className="mt-5 space-y-3">
-            <input type="date" required max={new Date().toISOString().slice(0, 10)} value={birthDate} onChange={(event) => setBirthDate(event.target.value)} className="w-full rounded-xl border border-white/10 bg-black/20 px-3 py-3 text-sm" />
+            <label htmlFor="age-verification-birth-date" className="block text-start text-sm font-medium text-[var(--text)]/80">تاريخ الميلاد</label>
+            <input id="age-verification-birth-date" type="date" required max={maximumBirthDate} value={birthDate} onChange={(event) => setBirthDate(event.target.value)} className="w-full rounded-xl border border-white/10 bg-black/20 px-4 py-3.5 text-base" />
             {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
             <button type="submit" disabled={saving} className="w-full rounded-xl bg-[var(--accent)] px-4 py-3 font-semibold text-[var(--accent-foreground)] disabled:opacity-50">{saving ? 'جارٍ التحقق...' : 'متابعة'}</button>
           </form>

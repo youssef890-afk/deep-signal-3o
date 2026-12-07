@@ -8,7 +8,7 @@ import AuthRobot from '@/components/AuthRobot';
 import LoginLanguagePicker from '@/components/LoginLanguagePicker';
 import { directionForLanguage, getStoredLanguage, setStoredLanguage, type Language } from '@/lib/i18n';
 import { formatAuthMessage, translateAuth } from '@/i18n/auth';
-import { getSignupAgeIssue } from '@/lib/ageEligibility';
+import { getMaximumBirthDate, getSignupAgeIssue } from '@/lib/ageEligibility';
 import { supabase } from '@/lib/supabase';
 
 type Screen =
@@ -134,6 +134,7 @@ export default function AuthEntryPage({ initialScreen = 'welcome' }: Props) {
   const bubbleRef = useRef<HTMLDivElement>(null);
   const requestId = useRef(0);
   const otpVerificationInFlight = useRef(false);
+  const maximumBirthDate = getMaximumBirthDate();
   const t = (key: Parameters<typeof translateAuth>[1]) => translateAuth(language, key);
   const rtl = directionForLanguage(language) === 'rtl';
 
@@ -591,7 +592,7 @@ export default function AuthEntryPage({ initialScreen = 'welcome' }: Props) {
                 <form onSubmit={submit} className="space-y-4">
                   <label className="block">
                     <span className={labelClass}>{t('birthDate')}</span>
-                    <input type="date" required value={birthDate} onChange={(event) => setBirthDate(event.target.value)} max={new Date().toISOString().slice(0, 10)} className={fieldClass} />
+                    <input type="date" required value={birthDate} onChange={(event) => setBirthDate(event.target.value)} max={maximumBirthDate} className={fieldClass} />
                   </label>
                   {inlineError('birthDate')}
                   <button type="submit" disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3 font-semibold text-[var(--accent-foreground)] disabled:opacity-60">

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mergeMessages } from '../src/lib/messageOrdering.ts';
 import { buildRecoveryUsername } from '../src/lib/profileRecovery.ts';
-import { getSignupAgeBand, getSignupAgeIssue } from '../src/lib/ageEligibility.ts';
+import { getMaximumBirthDate, getSignupAgeBand, getSignupAgeIssue } from '../src/lib/ageEligibility.ts';
 import { getProfileAvatarValidationError } from '../src/lib/profileAvatarValidation.ts';
 
 test('profile recovery usernames are normalized and scoped to the authenticated user id', () => {
@@ -12,15 +12,17 @@ test('profile recovery usernames are normalized and scoped to the authenticated 
   assert.match(buildRecoveryUsername('a'.repeat(40), userId), /^[a-z0-9_]{3,30}$/);
 });
 
-test('signup age check enforces the minimum age with exact birthday boundaries', () => {
+test('signup age check requires 18 with exact birthday boundaries', () => {
   const today = new Date(2026, 10, 24, 12);
   assert.equal(getSignupAgeIssue('', today), 'required');
   assert.equal(getSignupAgeIssue('2026-02-30', today), 'invalid');
-  assert.equal(getSignupAgeIssue('2013-11-25', today), 'underage');
-  assert.equal(getSignupAgeIssue('2013-11-24', today), null);
+  assert.equal(getSignupAgeIssue('2008-11-25', today), 'underage');
+  assert.equal(getSignupAgeIssue('2008-11-24', today), null);
+  assert.equal(getSignupAgeIssue('2013-11-24', today), 'underage');
   assert.equal(getSignupAgeBand('2013-11-24', today), 'minor');
   assert.equal(getSignupAgeBand('2008-11-24', today), 'adult');
   assert.equal(getSignupAgeBand('2008-11-25', today), 'minor');
+  assert.equal(getMaximumBirthDate(today), '2008-11-24');
 });
 
 test('signup age boundary handles leap day anniversaries safely', () => {

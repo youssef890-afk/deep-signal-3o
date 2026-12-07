@@ -1,6 +1,19 @@
 export type SignupAgeBand = 'minor' | 'adult' | 'underage';
 export type SignupAgeIssue = 'required' | 'invalid' | 'underage';
 
+export function getMaximumBirthDate(today = new Date(), minimumAge = 18): string {
+  const maximum = new Date(Date.UTC(
+    today.getFullYear() - minimumAge,
+    today.getMonth(),
+    today.getDate(),
+  ));
+  return [
+    maximum.getUTCFullYear().toString().padStart(4, '0'),
+    (maximum.getUTCMonth() + 1).toString().padStart(2, '0'),
+    maximum.getUTCDate().toString().padStart(2, '0'),
+  ].join('-');
+}
+
 function parseBirthDate(value: string): Date | null {
   const parts = value.split('-').map(Number);
   if (parts.length !== 3 || parts.some((part) => !Number.isInteger(part))) return null;
@@ -39,5 +52,5 @@ export function getSignupAgeIssue(birthDate: string, today = new Date()): Signup
   if (!birthDate) return 'required';
   const ageBand = getSignupAgeBand(birthDate, today);
   if (!ageBand) return 'invalid';
-  return ageBand === 'underage' ? 'underage' : null;
+  return ageBand === 'adult' ? null : 'underage';
 }

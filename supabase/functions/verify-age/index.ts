@@ -1,17 +1,24 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
+const requiredOrigins = [
+  'capacitor://localhost',
+  'http://localhost',
+  'https://deep-signal3o.vercel.app',
+];
+
 function corsHeaders(request: Request) {
   const origin = request.headers.get('origin') ?? '';
   const configured = (Deno.env.get('ALLOWED_ORIGINS') ?? '')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);
+  const allowedOrigins = new Set([...requiredOrigins, ...configured]);
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
+    'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info, x-supabase-api-version',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     Vary: 'Origin',
   };
-  if (configured.includes(origin)) headers['Access-Control-Allow-Origin'] = origin;
+  if (allowedOrigins.has(origin)) headers['Access-Control-Allow-Origin'] = origin;
   return headers;
 }
 
@@ -22,7 +29,7 @@ function response(body: unknown, headers: Record<string, string>, status = 200) 
   });
 }
 
-function getAgeBand(value: unknown): 'minor' | 'adult' | 'underage' | null {
+function getAgeBand(value: unknown): 'adult' | 'underage' | null {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   const [year, month, day] = value.split('-').map(Number);
   const birth = new Date(Date.UTC(year, month - 1, day));
@@ -36,8 +43,7 @@ function getAgeBand(value: unknown): 'minor' | 'adult' | 'underage' | null {
   const today = new Date();
   let age = today.getUTCFullYear() - year;
   if (today.getUTCMonth() < month - 1 || (today.getUTCMonth() === month - 1 && today.getUTCDate() < day)) age -= 1;
-  if (age < 13) return 'underage';
-  return age < 18 ? 'minor' : 'adult';
+  return age < 18 ? 'underage' : 'adult';
 }
 
 Deno.serve(async (request) => {
@@ -51,8 +57,10 @@ Deno.serve(async (request) => {
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-  if (!authorization || !supabaseUrl || !anonKey || !serviceRoleKey) {
-    return response({ error: 'Authentication or server configuration is unavailable.' }, headers, 401);
+  if (!authorization) return response({ error: 'Authentication required.' }, headers, 401);
+  if (!supabaseUrl || !anonKey || !serviceRoleKey) {
+    console.error('Age verification is missing required Supabase configuration.');
+    return response({ error: 'Age verification is not configured.' }, headers, 500);
   }
 
   try {
@@ -63,8 +71,16 @@ Deno.serve(async (request) => {
     const { data: { user }, error: authError } = await userClient.auth.getUser();
     if (authError || !user) return response({ error: 'Authentication required.' }, headers, 401);
 
-    const body = await request.json() as { birth_date?: unknown };
-    const ageBand = getAgeBand(body.birth_date);
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return response({ error: 'Request body must be valid JSON.' }, headers, 400);
+    }
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return response({ error: 'Enter a valid birth date.' }, headers, 400);
+    }
+    const ageBand = getAgeBand((body as { birth_date?: unknown }).birth_date);
     if (!ageBand) return response({ error: 'Enter a valid birth date.' }, headers, 400);
 
     const admin = createClient(supabaseUrl, serviceRoleKey, {
