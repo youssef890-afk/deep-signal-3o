@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
+import { sendPushToUser } from '@/lib/notifications';
 import { useAuth } from '@/context/AuthContext';
 import { useMessages } from '@/context/MessagesContext';
 import { useDirectCall } from '@/hooks/useDirectCall';
@@ -506,6 +507,14 @@ export default function ChatPage() {
       throw error;
     }
     setMessages((previous) => mergeMessages(previous, [data as Message]));
+    void sendPushToUser({
+      userId: activeUserId,
+      title: 'Deep Signal',
+      body: 'Voice message',
+      messageId: data.id,
+    }).catch((pushError: unknown) => {
+      console.error('Voice message push notification failed:', pushError);
+    });
     void refreshConversationHead();
     void refreshUnread();
   };
@@ -603,6 +612,14 @@ export default function ChatPage() {
         .single();
       if (error || !data) throw error ?? new Error('Message was not saved');
       setMessages((prev) => mergeMessages(prev, [data as Message]));
+      void sendPushToUser({
+        userId: activeUserId,
+        title: 'Deep Signal',
+        body: data.content,
+        messageId: data.id,
+      }).catch((pushError: unknown) => {
+        console.error('Message push notification failed:', pushError);
+      });
       void refreshConversationHead();
     } catch {
       setNewMessage(content);

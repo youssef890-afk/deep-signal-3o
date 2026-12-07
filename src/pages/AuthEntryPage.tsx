@@ -8,7 +8,7 @@ import AuthRobot from '@/components/AuthRobot';
 import LoginLanguagePicker from '@/components/LoginLanguagePicker';
 import { directionForLanguage, getStoredLanguage, setStoredLanguage, type Language } from '@/lib/i18n';
 import { formatAuthMessage, translateAuth } from '@/i18n/auth';
-import { getAdultSignupIssue } from '@/lib/ageEligibility';
+import { getSignupAgeIssue } from '@/lib/ageEligibility';
 import { supabase } from '@/lib/supabase';
 
 type Screen =
@@ -262,7 +262,7 @@ export default function AuthEntryPage({ initialScreen = 'welcome' }: Props) {
   );
 
   const startSignUp = async () => {
-    const ageIssue = getAdultSignupIssue(birthDate);
+    const ageIssue = getSignupAgeIssue(birthDate);
     if (ageIssue === 'required') {
       setFieldError(t('birthRequired'), 'birthDate');
       return;
@@ -285,6 +285,7 @@ export default function AuthEntryPage({ initialScreen = 'welcome' }: Props) {
     setFieldError('');
     const result = await signUp(email, password, username.trim().toLowerCase(), {
       full_name: displayName.trim() || undefined,
+      birth_date: birthDate,
     });
     setBusy(false);
     if (result.error) {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, Loader2, Plus, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Loader2, Plus, Trash2, X } from 'lucide-react';
 import Avatar from '@/components/Avatar';
 import { useAuth } from '@/context/AuthContext';
 import { getStoredLanguage, translate } from '@/lib/i18n';
@@ -352,6 +352,19 @@ export default function StoriesStrip() {
     setSelectedGroupIndex(index);
   }
 
+  async function deleteStory(story: Story) {
+    if (!user || story.user_id !== user.id) return;
+    const { error } = await supabase.rpc('soft_delete_my_story', { p_story_id: story.id });
+    if (error) {
+      console.error('Story could not be moved to recovery trash:', error);
+      setStoryError('تعذر حذف القصة. حاول مرة أخرى.');
+      return;
+    }
+    setSelectedGroupIndex(null);
+    setStories((current) => current.filter((entry) => entry.id !== story.id));
+    setRefreshKey((current) => current + 1);
+  }
+
   const ownGroup = ownGroupIndex >= 0 ? groups[ownGroupIndex] : null;
   const storyDialog = activeGroup && activeStory ? createPortal(
     <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedGroupIndex(null); }} className="fixed inset-0 z-[120] grid place-items-center bg-black/95 p-2 sm:p-5">
@@ -363,6 +376,7 @@ export default function StoriesStrip() {
           <Avatar src={activeGroup.profile?.avatar_url} name={activeGroup.profile?.full_name ?? activeGroup.profile?.username ?? t('yourStory')} type={activeGroup.profile?.avatar_type} emoji={activeGroup.profile?.avatar_emoji} size={34} />
           <span className="min-w-0 flex-1 truncate text-sm font-semibold">{activeGroup.userId === user?.id ? t('yourStory') : activeGroup.profile?.full_name || activeGroup.profile?.username || 'Deep-Signal'}</span>
           <time className="text-[10px] text-white/65">{new Intl.DateTimeFormat(getStoredLanguage(), { hour: '2-digit', minute: '2-digit' }).format(new Date(activeStory.created_at))}</time>
+          {activeGroup.userId === user?.id && <button type="button" onClick={() => void deleteStory(activeStory)} aria-label="نقل القصة إلى سلة الاسترجاع" className="grid h-9 w-9 place-items-center rounded-full bg-black/35 text-white/75 hover:text-[var(--error)]"><Trash2 className="h-4 w-4" /></button>}
           <button type="button" onClick={() => setSelectedGroupIndex(null)} aria-label={t('storyClose')} className="grid h-9 w-9 place-items-center rounded-full bg-black/35 text-white hover:bg-black/60"><X className="h-5 w-5" /></button>
         </header>
 

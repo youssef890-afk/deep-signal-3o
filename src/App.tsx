@@ -1,10 +1,13 @@
 import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Capacitor } from '@capacitor/core';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { MessagesProvider } from '@/context/MessagesContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import MobileNav from '@/components/MobileNav';
 import CommunityGuidelinesGate from '@/components/CommunityGuidelinesGate';
+import AgeVerificationGate from '@/components/AgeVerificationGate';
+import AccountDeletionGate from '@/components/AccountDeletionGate';
 import Navbar from '@/components/Navbar';
 import Sidebar from '@/components/Sidebar';
 import PageBackground from '@/components/PageBackground';
@@ -22,7 +25,10 @@ import { DSLogo } from '@/components/icons/BrandIcons';
 import { directionForLanguage, getStoredLanguage, LANGUAGE_CHANGE_EVENT, type Language } from '@/lib/i18n';
 import { appFeatures } from '@/lib/appFeatures';
 import { isFeatureRouteEnabled } from '@/lib/featureFlags';
-import { registerPushNotifications } from '@/lib/notifications';
+import { isPushNotificationsEnabled, shouldStartPushNotificationBootstrap } from '@/lib/pushNotificationConfig';
+import { startPushNotificationBootstrap } from '@/lib/pushNotificationBootstrap';
+
+const pushNotificationsEnabled = isPushNotificationsEnabled(import.meta.env.VITE_ENABLE_PUSH_NOTIFICATIONS);
 
 /*
  * Route-level code splitting.
@@ -50,6 +56,7 @@ const MessengerCallsPage = lazy(() => import('@/pages/MessengerCallsPage'));
 const MessengerGroupsPage = lazy(() => import('@/pages/MessengerGroupsPage'));
 const MessengerStatusPage = lazy(() => import('@/pages/MessengerStatusPage'));
 const MessengerAssistantPage = lazy(() => import('@/pages/MessengerAssistantPage'));
+const TrashPage = lazy(() => import('@/pages/TrashPage'));
 
 function RouteFallback() {
   return (
@@ -230,7 +237,7 @@ function AuthGate() {
 
   if (profile.onboarding_completed === false) {
     if (location.pathname !== '/onboarding') return <Navigate to="/onboarding" replace />;
-    return <Suspense fallback={<RouteFallback />}><AvatarOnboardingPage /></Suspense>;
+    return <AgeVerificationGate><AccountDeletionGate><Suspense fallback={<RouteFallback />}><AvatarOnboardingPage /></Suspense></AccountDeletionGate></AgeVerificationGate>;
   }
 
   if (location.pathname === '/onboarding') return <Navigate to="/feed" replace />;
@@ -240,6 +247,8 @@ function AuthGate() {
   }
 
   return (
+    <AgeVerificationGate>
+    <AccountDeletionGate>
     <CommunityGuidelinesGate key={user?.id ?? 'anonymous'}>
     <MessagesProvider>
       <Routes>
@@ -266,10 +275,13 @@ function AuthGate() {
         <Route path="/profile" element={<ProtectedLayout><ProfilePage /></ProtectedLayout>} />
         <Route path="/profile/:userId" element={<ProtectedLayout><ProfilePage /></ProtectedLayout>} />
         <Route path="/settings" element={<ProtectedLayout><SettingsPage /></ProtectedLayout>} />
+        <Route path="/trash" element={<ProtectedLayout><TrashPage /></ProtectedLayout>} />
         <Route path="*" element={<Navigate to="/feed" replace />} />
       </Routes>
     </MessagesProvider>
     </CommunityGuidelinesGate>
+    </AccountDeletionGate>
+    </AgeVerificationGate>
   );
 }
 
@@ -278,10 +290,13 @@ function PushNotificationBootstrap() {
   const userId = user?.id;
 
   useEffect(() => {
-    if (!userId) return;
-    void registerPushNotifications(userId).catch((error: unknown) => {
-      console.error('Push notification registration failed:', error);
-    });
+    const isNativePlatform = Capacitor.isNativePlatform();
+    if (!shouldStartPushNotificationBootstrap(import.meta.env.VITE_ENABLE_PUSH_NOTIFICATIONS, userId, isNativePlatform)) return;
+
+    void startPushNotificationBootstrap(import.meta.env.VITE_ENABLE_PUSH_NOTIFICATIONS, userId, isNativePlatform)
+      .catch((error: unknown) => {
+        console.error('Push notification registration failed:', error);
+      });
   }, [userId]);
 
   return null;
@@ -291,11 +306,11 @@ export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-      <PushNotificationBootstrap />
-      <BrowserRouter>
-        <AuthGate />
-      </BrowserRouter>
-    </AuthProvider>
+        {pushNotificationsEnabled && <PushNotificationBootstrap />}
+        <BrowserRouter>
+          <AuthGate />
+        </BrowserRouter>
+      </AuthProvider>
     </ThemeProvider>
   );
 }

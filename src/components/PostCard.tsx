@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AudioLines, Bookmark, Globe2, Heart, Image as ImageIcon, MessageCircle, MoreHorizontal, Play, Send, Video, X } from 'lucide-react';
+import { AudioLines, Bookmark, Globe2, Heart, Image as ImageIcon, MessageCircle, MoreHorizontal, Play, Send, Trash2, Video, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useModalScrollLock } from '@/hooks/useModalLayer';
 import { directionForLanguage, getStoredLanguage, translate } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import Avatar from '@/components/Avatar';
 import SafetyActions from '@/components/SafetyActions';
+import { useSignedMediaUrl } from '@/lib/storageMedia';
 
 export interface PostComment {
   id: string;
@@ -60,6 +61,7 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
   const [interactionNotice, setInteractionNotice] = useState('');
   const [mediaLoaded, setMediaLoaded] = useState(false);
   const [mediaError, setMediaError] = useState(false);
+  const media = useSignedMediaUrl(post.url);
   const hasVideo = post.type === 'video';
   const hasAudio = post.type === 'audio';
   const hasImage = post.type === 'image';
@@ -79,6 +81,12 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
     setMediaLoaded(false);
     setMediaError(false);
   }, [post.url]);
+
+  useEffect(() => {
+    if (!media.error) return;
+    setMediaLoaded(true);
+    setMediaError(true);
+  }, [media.error]);
 
   useEffect(() => {
     if (!lightboxOpen) return undefined;
@@ -153,6 +161,19 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
       console.error('Post link could not be copied:', error);
       setInteractionError('تعذر نسخ الرابط. حاول مرة أخرى.');
     }
+  };
+
+  const deletePost = async () => {
+    if (!currentUserId || currentUserId !== post.userId) return;
+    setMenuOpen(false);
+    setInteractionError('');
+    const { error } = await supabase.rpc('soft_delete_my_post', { p_post_id: post.id });
+    if (error) {
+      console.error('Post could not be moved to recovery trash:', error);
+      setInteractionError('تعذر حذف المنشور. حاول مرة أخرى.');
+      return;
+    }
+    onEngagementChanged();
   };
 
   const toggleLike = async () => {
@@ -281,6 +302,7 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
           <button type="button" aria-label="خيارات المنشور" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)} className="rounded-xl p-2 text-[var(--text)]/55 transition duration-200 hover:bg-white/[0.06] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><MoreHorizontal className="h-5 w-5" /></button>
           {menuOpen && <div role="menu" className="absolute start-0 top-full z-30 mt-1 min-w-40 rounded-xl border border-white/10 bg-[var(--surface)] p-1 shadow-xl">
             <button type="button" role="menuitem" onClick={() => void copyPostLink()} className="w-full rounded-lg px-3 py-2 text-right text-xs text-[var(--text)]/80 transition hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]">نسخ رابط المنشور</button>
+            {currentUserId === post.userId && <button type="button" role="menuitem" onClick={() => void deletePost()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs text-[var(--error)] transition hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"><Trash2 className="h-3.5 w-3.5" />نقل إلى سلة الاسترجاع</button>}
           </div>}
         </div>
         {currentUserId && currentUserId !== post.userId && (
@@ -308,7 +330,7 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
       {hasAudio && post.url && (
         <div className="mx-4 mb-3 flex items-center gap-3 rounded-xl border border-white/10 bg-black/20 p-3">
           <AudioLines aria-hidden="true" className="h-5 w-5 shrink-0 text-[var(--accent)]" />
-          <audio controls preload="metadata" src={post.url} className="min-w-0 flex-1" />
+          {media.url && <audio controls preload="metadata" src={media.url} className="min-w-0 flex-1" />}
         </div>
       )}
 
@@ -321,7 +343,7 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
           ) : hasVideo ? (
             <>
               <video
-                src={post.url}
+                src={media.url ?? undefined}
                 muted
                 playsInline
                 preload="metadata"
@@ -338,7 +360,7 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
           ) : (
             <>
               <img
-                src={post.url}
+                src={media.url ?? undefined}
                 alt={post.caption ?? 'منشور'}
                 onLoad={() => setMediaLoaded(true)}
                 onError={() => { setMediaLoaded(true); setMediaError(true); }}
@@ -383,7 +405,7 @@ const PostCard = ({ post, currentUserId, currentUsername, onEngagementChanged }:
       {lightboxOpen && !hasVideo && (
         createPortal(<div role="dialog" aria-modal="true" aria-label="عرض الصورة" dir={directionForLanguage(getStoredLanguage())} onMouseDown={(event) => { if (event.target === event.currentTarget) setLightboxOpen(false); }} className="fixed inset-0 z-[200] flex items-center justify-center bg-black/95 p-3 sm:p-8">
           <button type="button" onClick={() => setLightboxOpen(false)} aria-label="إغلاق الصورة" className="absolute inset-inline-start-4 top-4 z-10 rounded-full bg-[var(--text)]/10 p-2 text-[var(--text)] transition hover:scale-105 hover:bg-[var(--text)]/20"><X className="h-6 w-6" /></button>
-          <img src={post.url ?? undefined} alt={post.caption ?? 'منشور'} onClick={(event) => event.stopPropagation()} className="max-h-full max-w-full rounded-lg object-contain" />
+          {media.url && <img src={media.url} alt={post.caption ?? 'منشور'} onClick={(event) => event.stopPropagation()} className="max-h-full max-w-full rounded-lg object-contain" />}
         </div>, document.body)
       )}
     </article>

@@ -8,6 +8,10 @@ import { generateAiImage } from '@/lib/aiAssistant';
 import { appFeatures } from '@/lib/appFeatures';
 import { formatDisplayId } from '@/utils/format';
 import { getStoredLanguage, translate, type TranslationKey } from '@/lib/i18n';
+import { uploadProfileAvatar } from '@/lib/profileAvatarStorage';
+import { getProfileAvatarValidationError } from '@/lib/profileAvatarValidation';
+import SignedMediaImage, { SignedMediaAudio, SignedMediaVideo } from '@/components/SignedMediaImage';
+import { useSignedMediaUrl } from '@/lib/storageMedia';
 
 import {
   UserPlus,
@@ -29,6 +33,8 @@ interface ProfileData {
   username: string;
   full_name: string | null;
   avatar_url: string | null;
+  avatar_type?: 'uploaded' | 'generated' | 'emoji' | null;
+  avatar_emoji?: string | null;
   cover_url?: string | null;
   bio: string | null;
   created_at?: string;
@@ -127,6 +133,8 @@ export default function ProfilePage() {
   const [uploadingCover, setUploadingCover] = useState(false);
   const [generatingImage, setGeneratingImage] = useState<'cover' | null>(null);
   const t = (key: TranslationKey) => translate(getStoredLanguage(), key);
+  const avatarMedia = useSignedMediaUrl(profile?.avatar_url);
+  const coverMedia = useSignedMediaUrl(profile?.cover_url);
 
   // ============================================
   // تحميل معلومات البروفايل
@@ -350,59 +358,30 @@ export default function ProfilePage() {
     event: React.ChangeEvent<HTMLInputElement>
   ) {
     const file = event.target.files?.[0];
+    event.target.value = '';
 
     if (!file || !user) {
+      return;
+    }
+
+    const validationError = getProfileAvatarValidationError(file);
+    if (validationError) {
+      alert(validationError);
       return;
     }
 
     setUploadingAvatar(true);
 
     try {
-      const fileExtension =
-        file.name.split('.').pop() || 'jpg';
-
-      const fileName =
-        `${user.id}/${user.id}_avatar.${fileExtension}`;
-
-      const { error: uploadError } =
-        await supabase.storage
-          .from('avatars')
-          .upload(fileName, file, {
-            cacheControl: '3600',
-            upsert: true,
-          });
-
-      if (uploadError) {
-        throw uploadError;
-      }
-
-      const { data: publicUrlData } =
-        supabase.storage
-          .from('avatars')
-          .getPublicUrl(fileName);
-
-      const avatarUrl =
-        publicUrlData.publicUrl;
-
-      const { error: updateError } =
-        await supabase
-          .from('profiles')
-          .update({
-            avatar_url: avatarUrl,
-            avatar_type: 'uploaded',
-            avatar_emoji: null,
-          })
-          .eq('id', user.id);
-
-      if (updateError) {
-        throw updateError;
-      }
+      const avatarUrl = await uploadProfileAvatar(user.id, file);
 
       setProfile((previousProfile) =>
         previousProfile
           ? {
               ...previousProfile,
               avatar_url: avatarUrl,
+              avatar_type: 'uploaded',
+              avatar_emoji: null,
             }
           : null
       );
@@ -412,9 +391,7 @@ export default function ProfilePage() {
           ? error.message
           : 'حدث خطأ غير معروف';
 
-      alert(
-        'خطأ في تحميل الصورة: ' + message
-      );
+      alert('خطأ في تحميل الصورة: ' + message);
     } finally {
       setUploadingAvatar(false);
     }
@@ -684,7 +661,7 @@ export default function ProfilePage() {
 
         <div
           className="relative mb-5 flex h-36 items-end overflow-hidden rounded-2xl border border-purple-500/25 bg-[linear-gradient(135deg,#09051f_0%,#1e164e_55%,#09090b_100%)] bg-cover bg-center p-2.5 shadow-[inset_0_-70px_90px_rgba(76,29,149,.22)] sm:h-48 sm:p-3 lg:h-56"
-          style={profile.cover_url ? { backgroundImage: `linear-gradient(0deg, rgba(0,0,0,.7), transparent), url(${profile.cover_url})` } : undefined}
+          style={coverMedia.url ? { backgroundImage: `linear-gradient(0deg, rgba(0,0,0,.7), transparent), url(${coverMedia.url})` } : undefined}
         >
           {!profile.cover_url && (
             <>
@@ -740,9 +717,9 @@ export default function ProfilePage() {
               "
             >
               <span className="h-full w-full overflow-hidden rounded-full border-2 border-[#09090b] bg-[#15121f]">
-                {profile.avatar_url ? (
+                {avatarMedia.url ? (
                   <img
-                    src={profile.avatar_url}
+                    src={avatarMedia.url}
                     alt="Avatar"
                     className="h-full w-full object-cover"
                   />
@@ -1351,10 +1328,10 @@ export default function ProfilePage() {
                 {post.media_urls?.[0] && post.post_type === 'audio' ? (
                   <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-gradient-to-br from-emerald-950 to-neutral-950 p-3">
                     <Music2 className="h-8 w-8 text-[var(--accent)]" />
-                    <audio src={post.media_urls[0]} controls className="w-full" />
+                    <SignedMediaAudio src={post.media_urls[0]} controls className="w-full" />
                   </div>
                 ) : post.video_url ? (
-                  <video
+                  <SignedMediaVideo
                     src={post.video_url}
                     controls
                     playsInline
@@ -1362,7 +1339,7 @@ export default function ProfilePage() {
                     className="h-full w-full object-cover"
                   />
                 ) : (post.media_urls?.[0] || post.image_url) ? (
-                  <img
+                  <SignedMediaImage
                     src={post.media_urls?.[0] || post.image_url || undefined}
                     alt={
                       post.caption ||

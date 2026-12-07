@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mergeMessages } from '../src/lib/messageOrdering.ts';
 import { buildRecoveryUsername } from '../src/lib/profileRecovery.ts';
-import { getAdultSignupIssue } from '../src/lib/ageEligibility.ts';
+import { getSignupAgeBand, getSignupAgeIssue } from '../src/lib/ageEligibility.ts';
+import { getProfileAvatarValidationError } from '../src/lib/profileAvatarValidation.ts';
 
 test('profile recovery usernames are normalized and scoped to the authenticated user id', () => {
   const userId = '6ebd083a-5f2c-48ac-a89e-1f3b9c54a771';
@@ -11,18 +12,27 @@ test('profile recovery usernames are normalized and scoped to the authenticated 
   assert.match(buildRecoveryUsername('a'.repeat(40), userId), /^[a-z0-9_]{3,30}$/);
 });
 
-test('18+ signup check handles missing, invalid, underage, and exact birthday boundaries', () => {
+test('signup age check enforces the minimum age with exact birthday boundaries', () => {
   const today = new Date(2026, 10, 24, 12);
-  assert.equal(getAdultSignupIssue('', today), 'required');
-  assert.equal(getAdultSignupIssue('2026-02-30', today), 'invalid');
-  assert.equal(getAdultSignupIssue('2008-11-25', today), 'underage');
-  assert.equal(getAdultSignupIssue('2008-11-24', today), null);
+  assert.equal(getSignupAgeIssue('', today), 'required');
+  assert.equal(getSignupAgeIssue('2026-02-30', today), 'invalid');
+  assert.equal(getSignupAgeIssue('2013-11-25', today), 'underage');
+  assert.equal(getSignupAgeIssue('2013-11-24', today), null);
+  assert.equal(getSignupAgeBand('2013-11-24', today), 'minor');
+  assert.equal(getSignupAgeBand('2008-11-24', today), 'adult');
+  assert.equal(getSignupAgeBand('2008-11-25', today), 'minor');
 });
 
-test('18+ signup cutoff handles leap day anniversaries safely', () => {
+test('signup age boundary handles leap day anniversaries safely', () => {
   const leapDay = new Date(2024, 1, 29, 12);
-  assert.equal(getAdultSignupIssue('2006-02-28', leapDay), null);
-  assert.equal(getAdultSignupIssue('2006-03-01', leapDay), 'underage');
+  assert.equal(getSignupAgeBand('2011-02-28', leapDay), 'minor');
+  assert.equal(getSignupAgeBand('2011-03-01', leapDay), 'underage');
+});
+
+test('avatar validation accepts supported image formats and rejects unsupported or oversized files', () => {
+  assert.equal(getProfileAvatarValidationError({ type: 'image/gif', size: 1024 }), null);
+  assert.equal(getProfileAvatarValidationError({ type: 'image/svg+xml', size: 1024 }), 'اختر صورة بصيغة JPEG أو PNG أو WebP أو GIF.');
+  assert.equal(getProfileAvatarValidationError({ type: 'image/png', size: 10 * 1024 * 1024 + 1 }), 'يجب ألا يتجاوز حجم الصورة 10 ميغابايت.');
 });
 
 test('message pages and Realtime events merge once in chronological order', () => {

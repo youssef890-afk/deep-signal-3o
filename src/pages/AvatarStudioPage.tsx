@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type RefObject } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Check, Download, RotateCcw, RotateCw,
+  ArrowLeft, Check, Download, ImagePlus, RotateCcw, RotateCw,
   Save, Shuffle, Sparkles, UserRound, Shirt, Eye, Scissors, Glasses,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
+import { uploadProfileAvatar } from '@/lib/profileAvatarStorage';
 
 const skinTones = [
   { value: '#f5d0b5', label: 'فاتحة' }, { value: '#e8b48d', label: 'قمحية' },
@@ -177,6 +178,7 @@ export default function AvatarStudioPage() {
   const [historyIndex, setHistoryIndex] = useState(0);
   const [activeGroup, setActiveGroup] = useState<string>('face');
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
 
@@ -256,6 +258,24 @@ export default function AvatarStudioPage() {
     }
   };
 
+  const uploadPhoto = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !user || uploadingPhoto) return;
+    setUploadingPhoto(true);
+    setError('');
+    try {
+      await uploadProfileAvatar(user.id, file);
+      await refreshProfile();
+      setSaved(false);
+    } catch (uploadError) {
+      console.error('Avatar Studio photo upload failed:', uploadError);
+      setError(uploadError instanceof Error ? uploadError.message : 'تعذر رفع الصورة.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const exportPng = async () => {
     try {
       const image = new Image();
@@ -313,6 +333,10 @@ export default function AvatarStudioPage() {
             <div><p className="text-xs font-semibold uppercase tracking-[.22em] text-[var(--accent)]">DEEP SIGNAL / CREATOR</p><h1 className="mt-1 text-2xl font-black sm:text-3xl">استوديو الأفاتار</h1><p className="mt-1 text-sm text-[var(--text)]/55">صمّم شخصيتك واحفظها في ملفك الشخصي</p></div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-[var(--border)] px-3 text-sm hover:border-[var(--accent)]">
+              <ImagePlus className="h-4 w-4" />{uploadingPhoto ? 'جارٍ الرفع...' : 'رفع صورة'}
+              <input type="file" accept="image/*" disabled={uploadingPhoto} onChange={(event) => void uploadPhoto(event)} className="sr-only" />
+            </label>
             <button type="button" onClick={undo} disabled={historyIndex <= 0} title="تراجع" className="grid h-10 w-10 place-items-center rounded-xl border border-[var(--border)] disabled:opacity-30"><RotateCcw className="h-4 w-4" /></button>
             <button type="button" onClick={redo} disabled={historyIndex >= history.length - 1} title="إعادة" className="grid h-10 w-10 place-items-center rounded-xl border border-[var(--border)] disabled:opacity-30"><RotateCw className="h-4 w-4" /></button>
             <button type="button" onClick={randomize} className="inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border)] px-3 text-sm hover:border-[var(--accent)]"><Shuffle className="h-4 w-4" /> عشوائي</button>
