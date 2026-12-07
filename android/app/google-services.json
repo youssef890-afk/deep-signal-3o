@@ -1,0 +1,30 @@
+
+{
+  "project_info": {
+    "project_number": "1068839096080",
+    "project_id": "deep-signal-adbcd",
+    "storage_bucket": "deep-signal-adbcd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1068839096080:android:c9626b4f372ea4aa611f95",
+        "android_client_info": {
+          "package_name": "com.deep_signal.lite"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA77GIK8be4oofNTgLoziDM0NLGQeEpvP4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
